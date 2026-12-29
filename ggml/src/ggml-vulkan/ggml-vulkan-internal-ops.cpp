@@ -420,20 +420,45 @@ void ggml_vk_host_call_post(ggml_backend_vk_context * ctx, const ggml_tensor * n
     ctx->host_call_pending = true;
 }
 
+static void ggml_vk_host_call_wait_served(ggml_backend_vk_context * ctx, int64_t n) {
+    vk_host_caller * hc = ctx->host_caller;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (hc->n_served.load() < n) {
+        YIELD();
+    }
+    if (hc->prof > 0) {
+        hc->us_join += vk_us_since(t0);
+    }
+}
+
+// all calls, their commands must be submitted
 void ggml_vk_host_call_join(ggml_backend_vk_context * ctx) {
-    if (ctx->host_call_pending || ggml_vk_host_call_device_waits(ctx)) {
-        vk_host_caller * hc = ctx->host_caller;
-        const int64_t n = hc->n_posted.load();
-        const auto t0 = std::chrono::steady_clock::now();
-        while (hc->n_served.load() != n) {
-            YIELD();
-        }
-        if (hc->prof > 0) {
-            hc->us_join += vk_us_since(t0);
-        }
+    if (ctx->host_call_pending || ctx->host_call_gated || ggml_vk_host_call_device_waits(ctx)) {
+        ggml_vk_host_call_wait_served(ctx, ctx->host_caller->n_posted.load());
     }
     ctx->host_call_pending = false;
     ctx->host_call_gated   = false;
+}
+
+// the commands recorded from now on read the result of the call posted last
+void ggml_vk_host_call_set_gate(ggml_backend_vk_context * ctx) {
+    ctx->host_call_gate    = ctx->host_caller->n_posted.load();
+    ctx->host_call_gated   = true;
+    ctx->host_call_pending = false;
+}
+
+// before the submit of commands that read the result of a call: a later call can be part of the same commands
+void ggml_vk_host_call_join_gate(ggml_backend_vk_context * ctx) {
+    if (ctx->host_call_gated) {
+        ggml_vk_host_call_wait_served(ctx, ctx->host_call_gate);
+        ctx->host_call_gated = false;
+    }
+}
+
+// the thread of the calls polls an event, so the commands after a call can be in the same submission
+bool ggml_vk_host_call_in_submission(ggml_backend_vk_context * ctx) {
+    static const bool enabled = getenv("GGML_VK_HOST_CALL_SPLIT") == nullptr;
+    return enabled && ggml_vk_get_host_caller(ctx)->events == 1;
 }
 
 void ggml_vk_host_call_free(ggml_backend_vk_context * ctx) {

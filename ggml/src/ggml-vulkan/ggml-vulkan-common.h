@@ -262,6 +262,9 @@ bool ggml_vk_internal_op_reads_host_call(const ggml_tensor * node);
 void ggml_vk_host_call_post(ggml_backend_vk_context * ctx, const ggml_tensor * node);
 // wait for the function of the last call
 void ggml_vk_host_call_join(ggml_backend_vk_context * ctx);
+void ggml_vk_host_call_set_gate(ggml_backend_vk_context * ctx);
+void ggml_vk_host_call_join_gate(ggml_backend_vk_context * ctx);
+bool ggml_vk_host_call_in_submission(ggml_backend_vk_context * ctx);
 void ggml_vk_host_call_free(ggml_backend_vk_context * ctx);
 // Neptune: true if the device waits for the functions itself (GGML_VK_HOST_CALL_EVENTS=2): records the wait instead of a gated submission
 bool ggml_vk_host_call_device_waits(ggml_backend_vk_context * ctx);

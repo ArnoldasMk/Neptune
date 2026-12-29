@@ -1596,7 +1596,8 @@ struct ggml_backend_vk_context {
     // the result of the call on are submitted when the function has returned
     struct vk_host_caller * host_caller = nullptr;
     bool host_call_pending  = false; // a call was posted and is not joined yet
-    bool host_call_gated    = false; // the commands recorded since the last submit follow the result of that call
+    bool host_call_gated    = false; // the commands recorded since the last submit follow the result of a call
+    int64_t host_call_gate  = 0;     // number of calls that must be served before these commands are submitted
     // Track which prealloc buffers have pending reads that need to be synchronized.
     // These are checked before writing to the buffer (and call ggml_vk_sync_buffers if set),
     // and set to true after the buffer contents are consumed.

@@ -16398,9 +16398,7 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
         // Submit and wait for any pending work before reallocating the buffers
         ggml_vk_ctx_end(subctx);
         // these commands may read what the function of a host call leaves in host memory
-        if (ctx->host_call_gated) {
-            ggml_vk_host_call_join(ctx);
-        }
+        ggml_vk_host_call_join_gate(ctx);
         ggml_vk_submit(subctx, {});
         ctx->submit_pending = true;
         ggml_vk_synchronize(ctx);
@@ -17161,9 +17159,7 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
         }
 
         // these commands read what the function of a host call leaves in host memory
-        if (ctx->host_call_gated) {
-            ggml_vk_host_call_join(ctx);
-        }
+        ggml_vk_host_call_join_gate(ctx);
 
         if (ctx->device->serialize_submissions) {
             ggml_vk_submit(subctx, ctx->fence);
@@ -17833,7 +17829,11 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
 
     bool do_transfer = !ctx->compute_ctx.expired();
 
-    ggml_vk_host_call_join(ctx);
+    if (do_transfer) {
+        ggml_vk_host_call_join_gate(ctx);
+    } else {
+        ggml_vk_host_call_join(ctx);
+    }
 
     if (ggml_vk_submit_transfer_ctx(ctx)) {
         ctx->submit_pending = true;
@@ -17861,6 +17861,7 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
             ggml_vk_submit(compute_ctx, {});
         }
         ctx->submit_pending = true;
+        ggml_vk_host_call_join(ctx);
     }
 
     if (ctx->submit_pending) {
@@ -19128,7 +19129,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
             // Flush the current batch before recording a node that would push it over the flop threshold,
             // and before the first node that takes the result of a host call: the nodes before it do not wait for the function
-            const bool host_gate = ctx->host_call_pending && !ctx->host_call_gated && ggml_vk_internal_op_reads_host_call(cgraph->nodes[i]);
+            const bool host_gate = ctx->host_call_pending &&
+                (ggml_vk_internal_op_reads_host_call(cgraph->nodes[i]) || ggml_vk_internal_op_is_host_call(cgraph->nodes[i]));
             if (submitted_nodes > 0 && (host_gate || (flops_per_submit != 0 && batch_flops + node_flops >= flops_per_submit))) {
                 vk_context flush_ctx = ggml_vk_get_compute_ctx(ctx);
                 ggml_vk_ctx_end(flush_ctx);
@@ -19142,7 +19144,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                 vk_context gate_ctx = ggml_vk_get_compute_ctx(ctx);
                 ggml_vk_host_call_wait(ctx, gate_ctx);
             } else if (host_gate) {
-                ctx->host_call_gated = true;
+                ggml_vk_host_call_set_gate(ctx);
             }
 
             batch_flops += node_flops;
@@ -19440,16 +19442,13 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
         bool almost_ready = (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
         // the commands up to a host call are submitted with it, its function is called when they are done
         const bool host_call = ggml_vk_internal_op_is_host_call(cgraph->nodes[i]);
-        if (host_call && ctx->host_call_pending && !ctx->host_call_gated) {
-            // no node took the result of the call before
-            ggml_vk_host_call_join(ctx);
-        }
 
         bool submit = (submitted_nodes >= ctx->device->max_nodes_per_submit) ||
                       (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
                       (i + ctx->num_additional_fused_ops >= last_node) ||
                       (almost_ready && !ctx->almost_ready_fence_pending) ||
-                      host_call;
+                      (submit_count == 0 && submitted_nodes >= 16) ||
+                      (host_call && !ggml_vk_host_call_in_submission(ctx));
 
         bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);
 
@@ -20058,9 +20057,7 @@ static void ggml_backend_vk_event_record(ggml_backend_t backend, ggml_backend_ev
     compute_ctx->s->signal_semaphores.push_back(vkev->tl_semaphore);
     ggml_vk_ctx_end(compute_ctx);
 
-    if (ctx->host_call_gated) {
-        ggml_vk_host_call_join(ctx);
-    }
+    ggml_vk_host_call_join_gate(ctx);
     ggml_vk_submit(compute_ctx, {});
     ctx->submit_pending = true;
     vkev->cmd_buffer = cmd_buf;
