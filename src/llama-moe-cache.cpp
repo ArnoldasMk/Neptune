@@ -7,6 +7,7 @@
 #include "llama-mmap.h"
 #include "llama-model.h"
 
+#include "../ggml/src/ggml-cpu/neptune.h" // Neptune: types only, the functions come from the CPU backend
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "ggml-cpu.h"
@@ -30,7 +31,9 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <sched.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #elif defined(__APPLE__)
 #include <fcntl.h>
@@ -1138,6 +1141,11 @@ struct llama_moe_cache::impl {
             ggml_cgraph * graph = nullptr;
             int64_t n_ids    = 0;
             int64_t n_result = 0;
+
+            // Neptune: the chain as one operation, see match_fused
+            bool fused = false;
+            ggml_neptune_moe_layer fused_layer = {};
+            const float * fused_x = nullptr;
         };
 
         bool    ok = false;
@@ -1173,6 +1181,21 @@ struct llama_moe_cache::impl {
         void *                  copy_mem  = nullptr;
         size_t                  copy_size = 0;
         std::unordered_map<const ggml_tensor *, ggml_tensor *> copies;
+
+        // Neptune: the experts split by rows over the NUMA nodes, see init_fused
+        struct fused_arena {
+            void * mem  = nullptr;
+            size_t size = 0;
+        };
+        std::vector<fused_arena> arenas;
+        std::vector<ggml_neptune_moe_layer> fused_layers; // [n_layer], n_nodes = 0: not split
+        ggml_neptune_moe * fused = nullptr;
+        ggml_neptune_moe_free_t  fused_free  = nullptr;
+        ggml_neptune_moe_begin_t fused_begin = nullptr;
+        ggml_custom_op_t         fused_run   = nullptr;
+        ggml_context_ptr         fused_ctx;
+        ggml_backend_buffer_ptr  fused_buf;
+        ggml_cgraph *            fused_graph = nullptr; // one node that calls fused_run on all threads
     } hp;
 
     std::unique_ptr<moe_cache_reader> reader;
@@ -1734,6 +1757,14 @@ struct llama_moe_cache::impl {
         if (hp.copy_mem != nullptr) {
             munmap(hp.copy_mem, hp.copy_size);
         }
+        for (auto & a : hp.arenas) {
+            if (a.mem != nullptr) {
+                munmap(a.mem, a.size);
+            }
+        }
+        if (hp.fused != nullptr) {
+            hp.fused_free(hp.fused);
+        }
 #endif
         log_stats();
         if (trace != nullptr) {
@@ -1860,10 +1891,238 @@ struct llama_moe_cache::impl {
         hp.scratch.resize(max_in_graph);
         hp.id = id;
         hp.ok = true;
-        if (!no_alloc) {
+        if (!no_alloc && !init_fused(cpu_reg)) {
             init_cpu_copy();
         }
         return true;
+    }
+
+    // Neptune: LLAMA_MOE_CACHE_FUSED=1 computes the CPU part of single tokens as one operation instead of seven graph nodes, on experts
+    // that are split by rows over the NUMA nodes: the threads of a node read local memory (ggml-cpu/neptune.h).
+    // LLAMA_MOE_CACHE_NODE_SPLIT=F is the share of the rows on the first node (default 0.5), for nodes of different speed.
+    // LLAMA_MOE_CACHE_THP=1 asks for 2 MiB pages.
+    // Like the CPU copy it needs as much free RAM as the experts. Other shapes, types or activations keep the graph.
+    bool init_fused(ggml_backend_reg_t cpu_reg) {
+        const char * env = getenv("LLAMA_MOE_CACHE_FUSED");
+        if (env == nullptr || atoi(env) == 0) {
+            return false;
+        }
+#if defined(__linux__)
+        const auto fused_new = (ggml_neptune_moe_new_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_new");
+        hp.fused_free  = (ggml_neptune_moe_free_t)  ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_free");
+        hp.fused_begin = (ggml_neptune_moe_begin_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_begin");
+        hp.fused_run   = (ggml_custom_op_t)         ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_run");
+        if (fused_new == nullptr || hp.fused_free == nullptr || hp.fused_begin == nullptr || hp.fused_run == nullptr) {
+            return false;
+        }
+
+        // the layers that can be split
+        size_t size = 0;
+        std::vector<int32_t> ils;
+        for (size_t il = 0; il < layers.size(); il++) {
+            const layer & l = layers[il];
+            if (l.ig < 0 || l.experts.size() != 2) {
+                continue;
+            }
+            const ggml_tensor * up   = l.experts[0];
+            const ggml_tensor * down = l.experts[1];
+            if (up->type != GGML_TYPE_MXFP4 || down->type != GGML_TYPE_MXFP4 || up->ne[0] != down->ne[1] || up->ne[1] != down->ne[0] || up->ne[2] != down->ne[2] ||
+                    up->ne[0] % 128 != 0 || up->ne[1] % 128 != 0 || up->ne[1] > 16384 ||
+                    !ggml_backend_buffer_is_host(up->buffer) || !ggml_backend_buffer_is_host(down->buffer)) {
+                continue;
+            }
+            ils.push_back(il);
+            size += ggml_nbytes(up) + ggml_nbytes(down);
+        }
+        const size_t avail = llama_moe_cache_mem_available();
+        if (ils.empty() || (avail > 0 && avail < size + 8ull*1024*1024*1024)) {
+            LLAMA_LOG_WARN("%s: not used: %zu layers fit the pattern, %.1f GiB needed, %.1f GiB available\n", __func__, ils.size(), size/1073741824.0, avail/1073741824.0);
+            return false;
+        }
+
+        // the nodes with memory that this process may run on
+        cpu_set_t allowed;
+        CPU_ZERO(&allowed);
+        sched_getaffinity(0, sizeof(allowed), &allowed);
+        std::vector<int>       nodes;
+        std::vector<cpu_set_t> cpus;
+        for (int n = 0; n < 64 && nodes.size() < GGML_NEPTUNE_MAX_NODES; n++) {
+            const std::string dir = "/sys/devices/system/node/node" + std::to_string(n);
+            std::ifstream fmem(dir + "/meminfo");
+            std::ifstream fcpu(dir + "/cpulist");
+            std::string word;
+            size_t kib = 0;
+            while (fmem >> word) {
+                if (word == "MemTotal:") {
+                    fmem >> kib;
+                    break;
+                }
+            }
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            std::string item;
+            while (std::getline(fcpu, item, ',')) {
+                int a = 0;
+                int b = 0;
+                const int k = sscanf(item.c_str(), "%d-%d", &a, &b);
+                for (int c = a; k >= 1 && c <= (k == 2 ? b : a) && c < CPU_SETSIZE; c++) {
+                    if (CPU_ISSET(c, &allowed)) {
+                        CPU_SET(c, &set);
+                    }
+                }
+            }
+            if (kib > 0 && CPU_COUNT(&set) > 0) {
+                nodes.push_back(n);
+                cpus.push_back(set);
+            }
+        }
+        static_assert(sizeof(cpu_set_t) == 128, "see ggml_neptune_moe_new");
+        const int n_nodes = nodes.size();
+        if (n_nodes == 0 || (hp.fused = fused_new(n_nodes, cpus.data())) == nullptr) {
+            return false;
+        }
+
+        const char * env_split = getenv("LLAMA_MOE_CACHE_NODE_SPLIT");
+        const double first = n_nodes == 2 && env_split != nullptr ? std::min(1.0, std::max(0.0, atof(env_split))) : 1.0/n_nodes;
+        // rows before node i, in multiples of the step
+        auto row_of = [&](int i, int64_t rows, int64_t step) -> int {
+            if (i == 0 || i == n_nodes) {
+                return i == 0 ? 0 : rows;
+            }
+            const double f = n_nodes == 2 ? first : (double) i/n_nodes;
+            return (int) (std::lround(f*rows/step)*step);
+        };
+
+        struct job {
+            const ggml_tensor * t;
+            int       r0;
+            int       r1;
+            uint8_t * dst;
+        };
+        std::vector<job>    jobs;
+        std::vector<size_t> sizes(n_nodes, 0);
+        hp.fused_layers.assign(layers.size(), {});
+        for (int32_t il : ils) {
+            ggml_neptune_moe_layer & f = hp.fused_layers[il];
+            const ggml_tensor * up   = layers[il].experts[0];
+            const ggml_tensor * down = layers[il].experts[1];
+            f.n_in    = up->ne[0];
+            f.n_ff    = up->ne[1];
+            f.n_nodes = n_nodes;
+            for (int i = 0; i <= n_nodes; i++) {
+                f.up_row  [i] = row_of(i, f.n_ff, 128);
+                f.down_row[i] = row_of(i, f.n_in, 8);
+            }
+            for (int i = 0; i < n_nodes; i++) {
+                // offsets for now
+                f.up  [i] = (const uint8_t *) sizes[i];
+                sizes[i] += GGML_PAD((f.up_row[i + 1] - f.up_row[i])*up->nb[1]*up->ne[2], 4096);
+                f.down[i] = (const uint8_t *) sizes[i];
+                sizes[i] += GGML_PAD((f.down_row[i + 1] - f.down_row[i])*down->nb[1]*down->ne[2], 4096);
+            }
+        }
+        const char * env_thp = getenv("LLAMA_MOE_CACHE_THP");
+        for (int i = 0; i < n_nodes; i++) {
+            host_part::fused_arena a;
+            a.size = std::max<size_t>(sizes[i], 4096);
+            a.mem  = mmap(nullptr, a.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+            if (a.mem == MAP_FAILED) {
+                hp.fused_layers.clear();
+                return false;
+            }
+            hp.arenas.push_back(a);
+            const unsigned long mask = 1ul << nodes[i];
+            if (syscall(SYS_mbind, a.mem, a.size, 1 /* MPOL_PREFERRED */, &mask, 64, 0) != 0) {
+                LLAMA_LOG_WARN("%s: mbind failed for node %d, the pages go where the memory policy puts them\n", __func__, nodes[i]);
+            }
+            if (env_thp != nullptr && atoi(env_thp) != 0) {
+                madvise(a.mem, a.size, MADV_HUGEPAGE);
+            }
+        }
+
+        const int64_t t_start = ggml_time_us();
+        for (int32_t il : ils) {
+            ggml_neptune_moe_layer & f = hp.fused_layers[il];
+            for (int i = 0; i < n_nodes; i++) {
+                f.up  [i] = (const uint8_t *) hp.arenas[i].mem + (size_t) f.up[i];
+                f.down[i] = (const uint8_t *) hp.arenas[i].mem + (size_t) f.down[i];
+                jobs.push_back({ layers[il].experts[0], f.up_row[i],   f.up_row[i + 1],   (uint8_t *) f.up[i] });
+                jobs.push_back({ layers[il].experts[1], f.down_row[i], f.down_row[i + 1], (uint8_t *) f.down[i] });
+            }
+        }
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> threads;
+        for (int k = 0; k < 16; k++) {
+            threads.emplace_back([&] {
+                for (size_t j; (j = next.fetch_add(1)) < jobs.size(); ) {
+                    const job & jb = jobs[j];
+                    const size_t n = (jb.r1 - jb.r0)*jb.t->nb[1];
+                    for (int64_t e = 0; n > 0 && e < jb.t->ne[2]; e++) {
+                        memcpy(jb.dst + e*n, (const uint8_t *) jb.t->data + e*jb.t->nb[2] + jb.r0*jb.t->nb[1], n);
+                    }
+                }
+            });
+        }
+        for (auto & t : threads) {
+            t.join();
+        }
+
+        hp.fused_ctx.reset(ggml_init({ 4*ggml_tensor_overhead() + ggml_graph_overhead_custom(4, false), nullptr, true }));
+        ggml_tensor * node = ggml_custom_4d(hp.fused_ctx.get(), GGML_TYPE_I32, 1, 1, 1, 1, nullptr, 0, hp.fused_run, GGML_N_TASKS_MAX, hp.fused);
+        hp.fused_graph = ggml_new_graph_custom(hp.fused_ctx.get(), 4, false);
+        ggml_build_forward_expand(hp.fused_graph, node);
+        hp.fused_buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(hp.fused_ctx.get(), ggml_backend_cpu_buffer_type()));
+
+        std::string info;
+        for (int i = 0; i < n_nodes; i++) {
+            info += format("%snode %d: %.1f GiB, %d CPUs", i > 0 ? ", " : "", nodes[i], hp.arenas[i].size/1073741824.0, CPU_COUNT(&cpus[i]));
+        }
+        LLAMA_LOG_INFO("%s: experts of %zu layers split by rows, %s, copied in %.1f s\n", __func__, ils.size(), info.c_str(), (ggml_time_us() - t_start)*1e-6);
+        return true;
+#else
+        GGML_UNUSED(cpu_reg);
+        return false;
+#endif
+    }
+
+    // true if the CPU part of layer il is up, max(0, L*tanh(v/L))^2, down for one token: serve() then runs it as one operation
+    bool match_fused(host_part::part & p, int32_t il, const ggml_tensor * x, const ggml_tensor * ids, const ggml_tensor * out) const {
+        if (hp.fused_graph == nullptr || hp.fused_layers[il].n_nodes == 0 || ids->ne[1] != 1 || ids->ne[0] > GGML_NEPTUNE_MAX_USED) {
+            return false;
+        }
+        std::vector<const ggml_tensor *> n;
+        for (int i = 0; i < ggml_graph_n_nodes(p.graph); i++) {
+            const ggml_tensor * t = ggml_graph_node(p.graph, i);
+            if (t->op != GGML_OP_RESHAPE && t->op != GGML_OP_VIEW) {
+                n.push_back(t);
+            }
+        }
+        const auto is_unary = [](const ggml_tensor * t, ggml_unary_op op) { return t->op == GGML_OP_UNARY && ggml_get_unary_op(t) == op; };
+        const auto scale    = [](const ggml_tensor * t, int i) { float v; memcpy(&v, (const char *) t->op_params + 4*i, 4); return v; };
+        const layer & l = layers[il];
+        bool ok = n.size() == 7 &&
+            n[0]->op == GGML_OP_MUL_MAT_ID && n[1]->op == GGML_OP_SCALE && is_unary(n[2], GGML_UNARY_OP_TANH) && n[3]->op == GGML_OP_SCALE &&
+            is_unary(n[4], GGML_UNARY_OP_RELU) && n[5]->op == GGML_OP_SQR && n[6]->op == GGML_OP_MUL_MAT_ID;
+        // each node works on the data of the one before
+        for (int i = 1; ok && i < 6; i++) {
+            ok = n[i]->src[0]->data == n[i - 1]->data && ggml_nelements(n[i]) == ggml_nelements(n[i - 1]);
+        }
+        ok = ok && n[0]->src[0] == l.experts[0] && n[0]->src[1]->data == x->data && n[0]->src[1]->type == GGML_TYPE_F32 && ggml_nelements(x) == hp.fused_layers[il].n_in &&
+            n[6]->src[0] == l.experts[1] && n[6]->src[1]->data == n[5]->data && n[6] == out &&
+            n[0]->src[2]->data == ids->data && n[6]->src[2]->data == ids->data && n[0]->src[3] == nullptr && n[6]->src[3] == nullptr &&
+            scale(n[1], 1) == 0.0f && scale(n[3], 1) == 0.0f && scale(n[1], 0) > 0.0f && scale(n[3], 0) > 0.0f;
+        if (ok) {
+            p.fused_layer = hp.fused_layers[il];
+            p.fused_layer.scale_in  = scale(n[1], 0);
+            p.fused_layer.scale_out = scale(n[3], 0);
+            p.fused_x = (const float *) x->data;
+        }
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LLAMA_LOG_INFO("%s: the CPU part of single tokens %s as one operation\n", __func__, ok ? "runs" : "does NOT run");
+        }
+        return ok;
     }
 
     // Neptune: LLAMA_MOE_CACHE_CPU_COPY=1 gives serve() its own copy of the experts in normal memory
@@ -2063,6 +2322,7 @@ struct llama_moe_cache::impl {
         res->n_ids    = ggml_nelements(selected);
         res->n_result = ggml_nelements(out);
         res->graph    = graph;
+        res->fused    = match_fused(*res, il, map[t_input], map[t_ids], out);
         return res.get();
     }
 
@@ -2106,7 +2366,10 @@ struct llama_moe_cache::impl {
         // Neptune: LLAMA_MOE_CACHE_PROF=N logs the misses and the time of the CPU part, averaged over N calls
         static const int prof = getenv("LLAMA_MOE_CACHE_PROF") ? atoi(getenv("LLAMA_MOE_CACHE_PROF")) : 0;
         const int64_t t_prof = prof > 0 ? ggml_time_us() : 0;
-        const auto status = ggml_backend_graph_compute(hp.backend.get(), p.graph);
+        if (p.fused) {
+            hp.fused_begin(hp.fused, &p.fused_layer, p.fused_x, host_ids, p.n_ids, (float *) (hp.base + hp.off_result));
+        }
+        const auto status = ggml_backend_graph_compute(hp.backend.get(), p.fused ? hp.fused_graph : p.graph);
         if (prof > 0) {
             static int     n_calls = 0;
             static size_t  n_exp   = 0;
