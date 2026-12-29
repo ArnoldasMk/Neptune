@@ -1,0 +1,12 @@
+Write a Python module that implements an LRU cache with a time-to-live for each entry.
+
+Requirements:
+- class TTLCache(maxsize, ttl), with get(key, default=None), put(key, value), __len__ and __contains__
+- O(1) for every operation, using a dict and a doubly linked list written by hand
+- expired entries are never returned, and are removed when they are found
+- thread safe
+- no imports except threading and time
+
+Start with a short docstring, then the full code, then five unit tests with unittest.
+
+```python
