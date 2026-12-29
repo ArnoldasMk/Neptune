@@ -105,6 +105,94 @@ static result run(int n_in, int n_out, int n_as, int n_used, int n_tok, int n_co
     return res;
 }
 
+// the expert chain as one operation, against the same chain of ggml ops: the results must be identical
+static bool run_moe(int n_used, int n_threads, int n_nodes, double split, int seed) {
+    const int n_in = 768, n_ff = 4096, n_as = 24;
+    const float L = 3.0f;
+    std::mt19937 rng(seed);
+    ggml_backend_t cpu = ggml_backend_cpu_init();
+    ggml_backend_cpu_set_n_threads(cpu, n_threads);
+    ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*32 + 2*ggml_graph_overhead(), nullptr, true });
+    ggml_tensor * up   = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP4, n_in, n_ff, n_as);
+    ggml_tensor * down = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP4, n_ff, n_in, n_as);
+    ggml_tensor * x    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, 1, 1);
+    ggml_tensor * ids  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, 1);
+    ggml_tensor * h    = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, ggml_mul_mat_id(ctx, up, x, ids), 1.0f/L)), L);
+    ggml_tensor * out  = ggml_mul_mat_id(ctx, down, ggml_sqr(ctx, ggml_relu(ctx, h)), ids);
+    ggml_cgraph * gf   = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, out);
+
+    ggml_neptune_moe * m = ggml_neptune_moe_new(n_nodes, nullptr);
+    ggml_tensor * one = ggml_custom_4d(ctx, GGML_TYPE_I32, 1, 1, 1, 1, nullptr, 0, ggml_neptune_moe_run, GGML_N_TASKS_MAX, m);
+    ggml_cgraph * g1  = ggml_new_graph(ctx);
+    ggml_build_forward_expand(g1, one);
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, cpu);
+
+    std::vector<uint8_t> w[2];
+    ggml_tensor * ws[2] = { up, down };
+    for (int k = 0; k < 2; k++) {
+        w[k].resize(ggml_nbytes(ws[k]));
+        for (size_t i = 0; i < w[k].size(); i += 17) {
+            w[k][i] = 118 + rng() % 6;
+            for (int j = 1; j < 17; j++) { w[k][i + j] = (uint8_t) rng(); }
+        }
+        ggml_backend_tensor_set(ws[k], w[k].data(), 0, w[k].size());
+    }
+    std::vector<float> xd(n_in);
+    std::normal_distribution<float> nd;
+    for (auto & v : xd) { v = nd(rng); }
+    ggml_backend_tensor_set(x, xd.data(), 0, ggml_nbytes(x));
+
+    // the weights split by rows
+    ggml_neptune_moe_layer l = {};
+    l.n_in = n_in; l.n_ff = n_ff; l.n_nodes = n_nodes; l.scale_in = 1.0f/L; l.scale_out = L;
+    std::vector<std::vector<uint8_t>> parts;
+    for (int i = 0; i <= n_nodes; i++) {
+        const double f = i == n_nodes ? 1.0 : i*split;
+        l.up_row[i]   = (int) std::lround(f*n_ff/32)*32;
+        l.down_row[i] = (int) std::lround(f*n_in);
+    }
+    for (int i = 0; i < n_nodes; i++) {
+        for (int k = 0; k < 2; k++) {
+            const int r0 = k ? l.down_row[i] : l.up_row[i], r1 = k ? l.down_row[i + 1] : l.up_row[i + 1];
+            const size_t rs = ws[k]->nb[1];
+            std::vector<uint8_t> part((r1 - r0)*rs*n_as + 1);
+            for (int e = 0; e < n_as; e++) {
+                memcpy(part.data() + e*(r1 - r0)*rs, w[k].data() + e*ws[k]->nb[2] + r0*rs, (r1 - r0)*rs);
+            }
+            parts.push_back(std::move(part));
+            (k ? l.down : l.up)[i] = parts.back().data();
+        }
+    }
+
+    ggml_neptune_mxfp4_set(1, 2048);
+    bool ok = true;
+    int n_diff = 0;
+    for (int t = 0; t < 20; t++) { // several calls with the same state
+        std::vector<int32_t> id(n_used);
+        for (int i = 0; i < n_used; i++) { id[i] = (t + i*5) % n_as; if ((t + i) % 4 == 3) { id[i] = -1; } }
+        ggml_backend_tensor_set(ids, id.data(), 0, ggml_nbytes(ids));
+        ggml_backend_graph_compute(cpu, gf);
+        std::vector<float> ref(ggml_nelements(out)), res(ref.size(), -7.0f);
+        ggml_backend_tensor_get(out, ref.data(), 0, ggml_nbytes(out));
+        ggml_neptune_moe_begin(m, &l, xd.data(), id.data(), n_used, res.data());
+        ggml_backend_graph_compute(cpu, g1);
+        for (int i = 0; i < n_used; i++) {
+            for (int j = 0; j < n_in; j++) {
+                const float want = id[i] < 0 ? -7.0f : ref[i*n_in + j]; // rows of other experts are not touched
+                n_diff += memcmp(&res[i*n_in + j], &want, 4) != 0;
+            }
+        }
+    }
+    ok = n_diff == 0;
+    printf("one operation: %2d experts, %2d threads, %d nodes, split %.2f: %d of %d values differ: %s\n", n_used, n_threads, n_nodes, split, n_diff, 20*n_used*n_in, ok ? "OK" : "FAIL");
+    ggml_neptune_moe_free(m);
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    ggml_backend_free(cpu);
+    return ok;
+}
+
 int main() {
     struct { int n_in, n_out, n_as, n_used, n_tok, n_cols; } shapes[] = {
         {  768, 4096, 32, 10,  1,  1 }, // up, one token
@@ -125,6 +213,14 @@ int main() {
                 printf("%5d x %4d, %2d experts, %d used, %2d tokens, %2d threads, prefetch %6d: error stock %.1e neptune %.1e, difference %.1e: %s\n",
                     s.n_in, s.n_out, s.n_as, s.n_used, s.n_tok, n_threads, prefetch, r.err_stock, r.err_neptune, r.diff, ok ? "OK" : "FAIL");
             }
+        }
+    }
+    for (int n_threads : { 1, 2, 5, 16 }) {
+        for (int n_used : { 1, 4, 10 }) {
+            n_fail += !run_moe(n_used, n_threads, 1, 1.0, ++n);
+            n_fail += !run_moe(n_used, n_threads, 2, 0.42, ++n);
+            n_fail += !run_moe(n_used, n_threads, 2, 1.0, ++n); // nothing on the second node
+            n_fail += !run_moe(n_used, n_threads, 3, 0.3, ++n);
         }
     }
     printf("%d of %d failed\n", n_fail, n);
