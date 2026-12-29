@@ -1,3 +1,4 @@
+#include "neptune.h"
 #include "ggml-backend.h"
 #include "ggml-backend-impl.h"
 #include "ggml-cpu.h"
@@ -758,6 +759,19 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
 }
 
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+    // Neptune, see neptune.h
+    if (strcmp(name, "ggml_neptune_moe_new") == 0) {
+        return (void *) ggml_neptune_moe_new;
+    }
+    if (strcmp(name, "ggml_neptune_moe_free") == 0) {
+        return (void *) ggml_neptune_moe_free;
+    }
+    if (strcmp(name, "ggml_neptune_moe_begin") == 0) {
+        return (void *) ggml_neptune_moe_begin;
+    }
+    if (strcmp(name, "ggml_neptune_moe_run") == 0) {
+        return (void *) ggml_neptune_moe_run;
+    }
     if (strcmp(name, "ggml_backend_set_n_threads") == 0) {
         ggml_backend_set_n_threads_t fct = ggml_backend_cpu_set_n_threads;
         return (void *)fct;
