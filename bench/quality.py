@@ -36,7 +36,7 @@ def http(port, path, body=None, timeout=1800):
 
 
 def save(a):
-    cmd = a.rest[1:] if a.rest and a.rest[0] == "--" else a.rest
+    cmd = a.rest
     env = dict(os.environ, **dict(e.split("=", 1) for e in a.env))
     log = open(os.path.join(ROOT, "logs", f"quality-{a.name}.log"), "w")
     srv = subprocess.Popen(cmd + ["--host", "127.0.0.1", "--port", "8912"], stdout=log, stderr=subprocess.STDOUT, env=env)
@@ -84,6 +84,9 @@ def compare(ref, name):
     return 1 if bad else 0
 
 
-ap = argparse.ArgumentParser(); ap.add_argument("mode", choices=["save", "compare"]); ap.add_argument("name"); ap.add_argument("--env", action="append", default=[])
-ap.add_argument("rest", nargs=argparse.REMAINDER); a = ap.parse_args()
-sys.exit(save(a) if a.mode == "save" else compare(a.name, a.rest[0]))
+argv, rest = sys.argv[1:], []
+if "--" in argv:                       # everything after -- is the server command
+    argv, rest = argv[:argv.index("--")], argv[argv.index("--") + 1:]
+ap = argparse.ArgumentParser(); ap.add_argument("mode", choices=["save", "compare"]); ap.add_argument("name"); ap.add_argument("other", nargs="?")
+ap.add_argument("--env", action="append", default=[]); a = ap.parse_args(argv); a.rest = rest
+sys.exit(save(a) if a.mode == "save" else compare(a.name, a.other))
