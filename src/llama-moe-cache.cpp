@@ -2103,7 +2103,33 @@ struct llama_moe_cache::impl {
             hp.n_threads = n_threads;
         }
 
-        if (ggml_backend_graph_compute(hp.backend.get(), p.graph) != GGML_STATUS_SUCCESS) {
+        // Neptune: LLAMA_MOE_CACHE_PROF=N logs the misses and the time of the CPU part, averaged over N calls
+        static const int prof = getenv("LLAMA_MOE_CACHE_PROF") ? atoi(getenv("LLAMA_MOE_CACHE_PROF")) : 0;
+        const int64_t t_prof = prof > 0 ? ggml_time_us() : 0;
+        const auto status = ggml_backend_graph_compute(hp.backend.get(), p.graph);
+        if (prof > 0) {
+            static int     n_calls = 0;
+            static size_t  n_exp   = 0;
+            static int64_t us      = 0;
+            n_exp += n_miss;
+            us    += ggml_time_us() - t_prof;
+            if (++n_calls == prof) {
+                size_t bytes = 0; // of one expert
+                for (const layer & l : layers) {
+                    if (l.ig >= 0) {
+                        for (const ggml_tensor * t : l.experts) {
+                            bytes += t->nb[2];
+                        }
+                        break;
+                    }
+                }
+                LLAMA_LOG_INFO("moe_cache_prof: %d calls, %.2f experts and %.0f us each, %.1f GB/s\n", n_calls, (double) n_exp/n_calls, (double) us/n_calls, n_exp*bytes/(us*1e3));
+                n_calls = 0;
+                n_exp   = 0;
+                us      = 0;
+            }
+        }
+        if (status != GGML_STATUS_SUCCESS) {
             // the device adds the result in any case
             if (!hp.failed.exchange(true)) {
                 LLAMA_LOG_ERROR("%s: failed to compute the CPU share of the MoE cache, the results are invalid\n", __func__);

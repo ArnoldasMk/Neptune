@@ -204,7 +204,19 @@ struct vk_host_caller {
 
     vk::Device device;
     vk::Fence  fence; // signaled when the commands up to the call posted last are done
+
+    // Neptune: GGML_VK_HOST_CALL_PROF=N logs the average times of N calls
+    int     prof = 0;
+    int64_t n_prof = 0;
+    double  us_fence = 0; // from the post until the thread sees the fence: the device works on the commands up to the call
+    double  us_fn    = 0; // the function
+    double  us_join  = 0; // the application waits for the function
+    std::chrono::steady_clock::time_point t_post;
 };
+
+static double vk_us_since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t).count();
+}
 
 static void ggml_vk_host_caller_main(vk_host_caller * hc) {
     int64_t n_served = 0;
@@ -237,7 +249,21 @@ static void ggml_vk_host_caller_main(vk_host_caller * hc) {
                 }
             }
             hc->device.resetFences({ hc->fence });
-            hc->fn(hc->user);
+            if (hc->prof > 0) {
+                hc->us_fence += vk_us_since(hc->t_post);
+                const auto t0 = std::chrono::steady_clock::now();
+                hc->fn(hc->user);
+                hc->us_fn += vk_us_since(t0);
+                if (++hc->n_prof == hc->prof) {
+                    const double k = 1.0/hc->n_prof;
+                    GGML_LOG_INFO("host_call_prof: %lld calls, average: until the fence %.0f us, function %.0f us, the application waited %.0f us\n",
+                        (long long) hc->n_prof, hc->us_fence*k, hc->us_fn*k, hc->us_join*k);
+                    hc->n_prof = 0;
+                    hc->us_fence = hc->us_fn = hc->us_join = 0;
+                }
+            } else {
+                hc->fn(hc->user);
+            }
             hc->n_served.store(++n_served);
             t_last = std::chrono::steady_clock::now();
         }
@@ -300,6 +326,9 @@ void ggml_vk_host_call_post(ggml_backend_vk_context * ctx, const ggml_tensor * n
         ctx->host_caller = new vk_host_caller;
         ctx->host_caller->device = ctx->device->device;
         ctx->host_caller->fence  = ctx->device->device.createFence({});
+        if (const char * e = getenv("GGML_VK_HOST_CALL_PROF")) {
+            ctx->host_caller->prof = atoi(e);
+        }
         ctx->host_caller->thread = std::thread(ggml_vk_host_caller_main, ctx->host_caller);
     }
     vk_host_caller * hc = ctx->host_caller;
@@ -309,6 +338,7 @@ void ggml_vk_host_call_post(ggml_backend_vk_context * ctx, const ggml_tensor * n
 
     hc->fn   = (void (*)(void *)) ggml_vk_internal_address(node, 1);
     hc->user = ggml_vk_internal_address(node, 2);
+    hc->t_post = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(hc->mutex);
         hc->n_posted.fetch_add(1);
@@ -321,8 +351,12 @@ void ggml_vk_host_call_join(ggml_backend_vk_context * ctx) {
     if (ctx->host_call_pending) {
         vk_host_caller * hc = ctx->host_caller;
         const int64_t n = hc->n_posted.load();
+        const auto t0 = std::chrono::steady_clock::now();
         while (hc->n_served.load() != n) {
             YIELD();
+        }
+        if (hc->prof > 0) {
+            hc->us_join += vk_us_since(t0);
         }
     }
     ctx->host_call_pending = false;
