@@ -1333,6 +1333,8 @@ typedef std::vector<vk_submission> vk_sequence;
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE 0x10
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
+// Neptune: MUL_MAT_ID computes the slots with an id of -1 too, and zeroes the result, as before
+#define MAT_VEC_FUSION_FLAGS_NO_SKIP 0x80
 
 struct vk_staging_memcpy {
     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
