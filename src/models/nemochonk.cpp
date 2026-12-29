@@ -394,6 +394,13 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
             mask->type == GGML_TYPE_F16 ? mask : ggml_cast(ctx0, mask, GGML_TYPE_F16));
     cb(scores, "indexer_score", il);
     auto * indices = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
+    if (tokens*streams <= 4) {
+        // build_attn reads the cells of a few tokens in ascending order
+        static const bool ordered = getenv("LLAMA_TOP_K_SORT") == nullptr;
+        if (ordered) {
+            ggml_top_k_set_ordered(indices);
+        }
+    }
     cb(indices, "indexer_top_k", il);
     return indices;
 }

@@ -4890,6 +4890,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         // the bucket scan needs one invocation per radix bucket
         if (BLOCK_SIZE >= 256) {
             if (device->subgroup_arithmetic && device->subgroup_require_full_support) {
+                ggml_vk_create_pipeline2(device, device->pipeline_topk_ordered_f32, "topk_ordered_f32", topk_ordered_f32_len, topk_ordered_f32_data, "main", 3, sizeof(vk_op_topk_ordered_push_constants), {1, 1, 1}, {}, 1, true, true, device->subgroup_size);
                 ggml_vk_create_pipeline2(device, device->pipeline_topk_radix_f32, "topk_radix_f32", topk_radix_select_f32_subgroup_len, topk_radix_select_f32_subgroup_data, "main", 5, sizeof(vk_op_topk_radix_push_constants), {BLOCK_SIZE, 1, 1}, {BLOCK_SIZE, 0, device->subgroup_size}, 1, true, true, device->subgroup_size);
                 ggml_vk_create_pipeline2(device, device->pipeline_topk_radix_qsa, "topk_radix_qsa", topk_radix_select_f32_subgroup_len, topk_radix_select_f32_subgroup_data, "main", 5, sizeof(vk_op_topk_radix_push_constants), {BLOCK_SIZE, 1, 1}, {BLOCK_SIZE, 1, device->subgroup_size}, 1, true, true, device->subgroup_size);
             } else {
@@ -5052,6 +5053,12 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         const size_t li_len  = device->fp16 ? lightning_indexer_f32_len  : lightning_indexer_f32_fp32_len;
         const char * li_data = device->fp16 ? lightning_indexer_f32_data : lightning_indexer_f32_fp32_data;
         ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_f32[k_type], name.c_str(), li_len, li_data, "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type, fa_block_bytes(k_type)}, 1, true);
+        if (k_type == GGML_TYPE_Q8_0 || k_type == GGML_TYPE_F16) {
+            ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_few_f32[k_type], ("few_" + name).c_str(),
+                device->fp16 ? lightning_indexer_few_f32_len  : lightning_indexer_few_f32_fp32_len,
+                device->fp16 ? lightning_indexer_few_f32_data : lightning_indexer_few_f32_fp32_data,
+                "main", 5, sizeof(vk_op_lightning_indexer_push_constants), {1, 1, 1}, {(uint32_t)k_type}, 1, true);
+        }
     }
 
     {
@@ -14281,8 +14288,6 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
     vk_pipeline pipeline = ggml_vk_op_get_pipeline(ctx, q, k, w, dst, dst->op);
     GGML_ASSERT(pipeline != nullptr);
 
-    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
-
     const uint32_t n_kv      = k->ne[2];
     const uint32_t n_heads   = q->ne[1];
     const uint32_t n_tokens  = q->ne[2];
@@ -14290,8 +14295,15 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
     const uint32_t n_masks   = m->ne[3];
 
     // one workgroup per tile of 64 keys and 8 tokens, see lightning_indexer.comp
+    // one workgroup per 64 keys and token for a few tokens, see lightning_indexer_few.comp
+    static const bool few_enabled = getenv("GGML_VK_DISABLE_INDEXER_FEW") == nullptr;
+    const bool     few        = few_enabled && n_tokens <= 3 && n_heads == 4 && k->nb[2] % 4 == 0 && k->nb[3] % 4 == 0 && ggml_vk_tensor_subbuffer(ctx, k).offset % 4 == 0 && q->ne[0] == 128 && q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0 &&
+                                ggml_vk_tensor_subbuffer(ctx, q).offset % 16 == 0 && ctx->device->pipeline_lightning_indexer_few_f32[k->type] != nullptr;
     const uint32_t n_tiles_kv = CEIL_DIV(n_kv, 64);
-    const uint32_t n_tiles_t  = CEIL_DIV(n_tokens, 8);
+    const uint32_t n_tiles_t  = few ? n_tokens : CEIL_DIV(n_tokens, 8);
+    if (few) {
+        pipeline = ctx->device->pipeline_lightning_indexer_few_f32[k->type];
+    }
 
     // q, w and dst are f32 and m is f16, so their strides are passed in elements;
     // k may be quantized, so its strides stay in bytes
@@ -14316,6 +14328,7 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
         d_nb1, d_nb3,
     };
 
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline,
         {ggml_vk_tensor_subbuffer(ctx, q), ggml_vk_tensor_subbuffer(ctx, k), ggml_vk_tensor_subbuffer(ctx, w), ggml_vk_tensor_subbuffer(ctx, m), ggml_vk_tensor_subbuffer(ctx, dst)},
         pc, {n_tiles_kv, n_tiles_t, n_streams});
@@ -15554,6 +15567,36 @@ void ggml_vk_topk(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_
     uint32_t ncols = src0->ne[0];
     uint32_t nrows = ggml_nrows(src0);
     uint32_t k = dst->ne[0];
+
+    if (ggml_get_op_params_i32(dst, 0) == GGML_TOP_K_ORDERED) {
+        vk_pipeline pipeline = ctx->device->pipeline_topk_ordered_f32;
+        // see topk_ordered.comp
+        const uint32_t max_wg  = 32;
+        const uint32_t chunk   = std::max(4096u, (uint32_t) GGML_PAD(CEIL_DIV(ncols, max_wg), 256));
+        const uint32_t n_wg    = CEIL_DIV(ncols, chunk);
+        const size_t   scratch = VK_TOPK_ORDERED_MAX_ROWS*(4*max_wg*256 + 8 + 2*max_wg)*sizeof(uint32_t);
+        if (ctx->prealloc_size_x < scratch) {
+            ctx->prealloc_size_x = scratch;
+            ggml_vk_preallocate_buffers(ctx, subctx);
+        }
+        if (ctx->prealloc_x_need_sync) {
+            ggml_vk_sync_buffers(ctx, subctx);
+        }
+        const vk_subbuffer src0_buf    = ggml_vk_tensor_subbuffer(ctx, src0);
+        const vk_subbuffer dst_buf     = ggml_vk_tensor_subbuffer(ctx, dst);
+        const vk_subbuffer scratch_buf = { ctx->prealloc_x, 0, scratch };
+        const std::array<uint32_t, 3> elements { n_wg, nrows, 1 };
+        ggml_pipeline_request_descriptor_sets(ctx, pipeline, 6);
+        for (uint32_t stage = 0; stage < 6; ++stage) {
+            if (stage > 0) {
+                ggml_vk_sync_buffers(ctx, subctx);
+            }
+            const vk_op_topk_ordered_push_constants pc { ncols, k, nrows, stage, n_wg, chunk };
+            ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { src0_buf, dst_buf, scratch_buf }, pc, elements);
+        }
+        ctx->prealloc_x_need_sync = true;
+        return;
+    }
 
     // tournament path is faster where it fits; use radix-select only past its k limit
     const uint32_t k_min_pipeline = std::max((uint32_t) log2f(float(k)) + 1, ctx->device->subgroup_size_log2);
@@ -20769,6 +20812,9 @@ static bool ggml_backend_vk_device_supports_op(ggml_backend_dev_t dev, const ggm
             {
                 if (!ggml_is_contiguous(op) || !ggml_is_contiguous(op->src[0])) {
                     return false;
+                }
+                if (ggml_get_op_params_i32(op, 0) == GGML_TOP_K_ORDERED) {
+                    return device->pipeline_topk_ordered_f32 != nullptr && ggml_nrows(op) <= VK_TOPK_ORDERED_MAX_ROWS;
                 }
                 // large k falls back to radix-select
                 const uint32_t min_pipeline =

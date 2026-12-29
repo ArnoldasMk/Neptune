@@ -3290,6 +3290,9 @@ static ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * 
     const int64_t n_top = top_k->ne[0];
 
     ggml_tensor * rows  = ggml_reshape_2d(ctx, top_k, n_top, n_tokens);
+    if (top_k->op == GGML_OP_TOP_K && top_k->op_params[0] == GGML_TOP_K_ORDERED) {
+        return rows;
+    }
     ggml_tensor * order = ggml_argsort(ctx, ggml_cast(ctx, rows, GGML_TYPE_F32), GGML_SORT_ORDER_ASC);
 
     return ggml_reshape_2d(ctx, ggml_get_rows(ctx, ggml_reshape_3d(ctx, rows, 1, n_top, n_tokens), order), n_top, n_tokens);

@@ -606,6 +606,7 @@ static constexpr uint32_t num_argsort_pipelines = 11;
 static constexpr uint32_t num_topk_moe_pipelines = 10;
 
 static constexpr uint32_t num_topk_pipelines = 11;
+#define VK_TOPK_ORDERED_MAX_ROWS 8
 
 // top_k_rows: the workgroup size, and the most picks per row that the ungrouped path ranks in shared memory
 static constexpr uint32_t vk_top_k_rows_wg      = 256;
@@ -1156,6 +1157,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_rwkv_wkv7_f32;
     vk_pipeline pipeline_gated_linear_attn_f32;
     vk_pipeline pipeline_lightning_indexer_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_lightning_indexer_few_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_topk_ordered_f32;
     // [size_idx][kda][replay] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
     vk_pipeline pipeline_gated_delta_net[4][2][2];
     vk_pipeline pipeline_gated_delta_net_cm[2];

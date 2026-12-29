@@ -2276,6 +2276,11 @@ extern "C" {
             struct ggml_tensor  * a,
             int                   k);
 
+    #define GGML_TOP_K_ORDERED 1
+
+    // give the indices of a ggml_top_k in ascending order
+    GGML_API void ggml_top_k_set_ordered(struct ggml_tensor * a);
+
     GGML_API struct ggml_tensor * ggml_arange(
             struct ggml_context * ctx,
             float                 start,

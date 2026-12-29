@@ -8904,14 +8904,23 @@ static void ggml_compute_forward_top_k_f32(
             tmp[j] = j;
         }
 
-        std::partial_sort(tmp, tmp + top_k, tmp + ne00, cmp_top_k{src_data});
+        if (ggml_get_op_params_i32(dst, 0) == GGML_TOP_K_ORDERED) {
+            // of equal values the first ones
+            std::partial_sort(tmp, tmp + top_k, tmp + ne00, [src_data](int32_t a, int32_t b) {
+                return src_data[a] > src_data[b] || (src_data[a] == src_data[b] && a < b);
+            });
+        } else {
+            std::partial_sort(tmp, tmp + top_k, tmp + ne00, cmp_top_k{src_data});
+        }
 
         int32_t * dst_data = (int32_t *)((char *) dst->data + i*nb1);
 
         std::copy(tmp, tmp + top_k, dst_data);
 
-        // emphasize that the order is not important
-        if (top_k > 1) {
+        if (ggml_get_op_params_i32(dst, 0) == GGML_TOP_K_ORDERED) {
+            std::sort(dst_data, dst_data + top_k);
+        } else if (top_k > 1) {
+            // emphasize that the order is not important
             std::swap(dst_data[0], dst_data[1]);
         }
     }
