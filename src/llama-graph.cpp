@@ -3740,7 +3740,14 @@ ggml_tensor * llm_graph_context::build_attn(
                 k->ne[3] == 1 && llama_kv_cache::tensor_in_file(k) && llama_kv_cache::tensor_in_file(v) &&
                 mask->ne[0] == k->ne[2] && mask->ne[1] == n_tokens && n_top*n_tokens < k->ne[2];
 
-            if (gather_host_kv) {
+            // a few tokens: read the selected rows only, instead of a scan of the mask and the cache
+            // LLAMA_TOP_K_ROWS=0 keeps the scan
+            static const char * env_rows = getenv("LLAMA_TOP_K_ROWS");
+            const bool top_k_rows =
+                cparams.flash_attn && !gather_host_kv && (env_rows == nullptr || atoi(env_rows) != 0) &&
+                k->ne[3] == 1 && kv_rows == nullptr && mask->ne[0] == k->ne[2] && mask->ne[1] == n_tokens && 2*n_top*n_tokens < k->ne[2];
+
+            if (gather_host_kv || top_k_rows) {
                 kv_rows = build_rows_in_cell_order(ctx0, top_k, n_tokens);
                 ggml_tensor * sel_mask = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, mask, 1, mask->ne[0], n_tokens), kv_rows);
                 mask = ggml_cast(ctx0, ggml_reshape_4d(ctx0, sel_mask, n_top, 1, 1, n_tokens), GGML_TYPE_F16);
