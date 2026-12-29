@@ -19378,6 +19378,10 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             submit_after(submit_node_idx, i + (int)ctx->num_additional_fused_ops);
         }
         if (host_call && enqueued) {
+            // a replay submits the recorded commands only, it cannot call the function of the host
+            if (ctx->active_capture_graph) {
+                ctx->active_capture_graph->disabled = true;
+            }
             ggml_vk_host_call_post(ctx, cgraph->nodes[i]);
         }
         i += ctx->num_additional_fused_ops;
