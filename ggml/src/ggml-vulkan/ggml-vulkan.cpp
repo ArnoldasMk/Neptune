@@ -19048,7 +19048,10 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                 submit_after(submit_node_idx, i - 1);
                 submit_node_idx = i;
             }
-            if (host_gate) {
+            if (host_gate && ggml_vk_host_call_device_waits(ctx)) {
+                vk_context gate_ctx = ggml_vk_get_compute_ctx(ctx);
+                ggml_vk_host_call_wait(ctx, gate_ctx);
+            } else if (host_gate) {
                 ctx->host_call_gated = true;
             }
 
