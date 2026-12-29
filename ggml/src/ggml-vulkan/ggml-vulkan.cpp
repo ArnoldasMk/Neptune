@@ -10948,10 +10948,12 @@ static void ggml_vk_mul_mat_vec_id_q_f16(ggml_backend_vk_context * ctx, vk_conte
 
     // Loop over the batch dimension
     for (uint32_t expert_i1 = 0; expert_i1 < nei1; ++expert_i1) {
+        // Neptune: GGML_VK_DISABLE_SLOT_SKIP=1 computes the slots with an id of -1 as before
+        static const uint32_t no_skip = getenv("GGML_VK_DISABLE_SLOT_SKIP") != nullptr ? MAT_VEC_FUSION_FLAGS_NO_SKIP : 0;
         const vk_mat_vec_id_push_constants pc = {
             (uint32_t)ne00, (uint32_t)ne10, (uint32_t)ne10, (uint32_t)ne01,
             stride_batch_x, stride_batch_y, (uint32_t)(ne20 * ne21),
-            fusion_flags,
+            fusion_flags | no_skip,
             (uint32_t)nei0, (uint32_t)ne11, expert_i1, ids_offset + expert_i1 * nbi1
         };
         ggml_vk_dispatch_pipeline(ctx, subctx, dmmv,

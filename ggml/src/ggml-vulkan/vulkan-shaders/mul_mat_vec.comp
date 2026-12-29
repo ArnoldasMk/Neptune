@@ -164,6 +164,12 @@ void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
     if (num_iters * K_PER_ITER * BLOCK_SIZE + K_PER_ITER*tid < p.ncols) {
         num_iters++;
     }
+#ifdef MUL_MAT_ID
+    // Neptune: a slot with an id of -1 gives a row of zeros (see store_output), do not read a matrix for it
+    if (expert_skip && (p.fusion_flags & MAT_VEC_FUSION_FLAGS_NO_SKIP) == 0) {
+        num_iters = 0;
+    }
+#endif
     uint i = 0;
     int unroll_count;
     uint unrolled_iters;
