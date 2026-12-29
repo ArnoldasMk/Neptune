@@ -30,6 +30,7 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <sys/mman.h>
 #include <unistd.h>
 #elif defined(__APPLE__)
 #include <fcntl.h>
@@ -1165,6 +1166,13 @@ struct llama_moe_cache::impl {
 
         std::atomic<size_t> n_cpu{0}; // misses computed since the last download
         std::atomic<bool>   failed{false};
+
+        // Neptune: a second copy of the host experts that only the CPU reads, see init_cpu_copy
+        ggml_context_ptr        copy_ctx;
+        ggml_backend_buffer_ptr copy_buf;
+        void *                  copy_mem  = nullptr;
+        size_t                  copy_size = 0;
+        std::unordered_map<const ggml_tensor *, ggml_tensor *> copies;
     } hp;
 
     std::unique_ptr<moe_cache_reader> reader;
@@ -1722,6 +1730,11 @@ struct llama_moe_cache::impl {
         if (hp.threadpool != nullptr) {
             hp.threadpool_free(hp.threadpool);
         }
+#if defined(__linux__)
+        if (hp.copy_mem != nullptr) {
+            munmap(hp.copy_mem, hp.copy_size);
+        }
+#endif
         log_stats();
         if (trace != nullptr) {
             fclose(trace);
@@ -1847,7 +1860,86 @@ struct llama_moe_cache::impl {
         hp.scratch.resize(max_in_graph);
         hp.id = id;
         hp.ok = true;
+        if (!no_alloc) {
+            init_cpu_copy();
+        }
         return true;
+    }
+
+    // Neptune: LLAMA_MOE_CACHE_CPU_COPY=1 gives serve() its own copy of the experts in normal memory
+    // The driver of a GPU can put all pinned memory on one NUMA node (amdgpu: the node of the card), whatever the memory policy of the
+    // process is. The CPU then reads the experts through the memory channels of that node only. The copy follows the memory policy, so
+    // with numactl --interleave it is spread over the nodes. The device still uploads from the pinned experts.
+    // It needs as much free RAM as the experts of the cached layers.
+    void init_cpu_copy() {
+        const char * env = getenv("LLAMA_MOE_CACHE_CPU_COPY");
+        if (env == nullptr || atoi(env) == 0) {
+            return;
+        }
+#if defined(__linux__)
+        std::vector<const ggml_tensor *> weights;
+        size_t size = 0;
+        for (const layer & l : layers) {
+            if (l.ig < 0) {
+                continue;
+            }
+            for (const ggml_tensor * t : l.experts) {
+                if (ggml_backend_buffer_is_host(t->buffer) && std::find(weights.begin(), weights.end(), t) == weights.end()) {
+                    weights.push_back(t);
+                    size += GGML_PAD(ggml_nbytes(t), 4096);
+                }
+            }
+        }
+        const size_t margin = 8ull*1024*1024*1024;
+        const size_t avail  = llama_moe_cache_mem_available();
+        if (weights.empty() || (avail > 0 && avail < size + margin)) {
+            LLAMA_LOG_WARN("%s: no CPU copy of the experts: %.1f GiB needed, %.1f GiB available\n", __func__, size/1073741824.0, avail/1073741824.0);
+            return;
+        }
+        void * mem = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (mem == MAP_FAILED) {
+            LLAMA_LOG_WARN("%s: no CPU copy of the experts: mmap failed\n", __func__);
+            return;
+        }
+        hp.copy_mem  = mem;
+        hp.copy_size = size;
+        hp.copy_buf.reset(ggml_backend_cpu_buffer_from_ptr(mem, size));
+        hp.copy_ctx = init_ctx(weights.size());
+
+        const int64_t t_start = ggml_time_us();
+        std::vector<std::pair<const char *, char *>> chunks; // 4 MiB each, the last one of a tensor is shorter
+        std::vector<size_t> sizes;
+        size_t offset = 0;
+        for (const ggml_tensor * t : weights) {
+            ggml_tensor * c = ggml_dup_tensor(hp.copy_ctx.get(), t);
+            ggml_set_name(c, t->name);
+            if (ggml_backend_tensor_alloc(hp.copy_buf.get(), c, (char *) mem + offset) != GGML_STATUS_SUCCESS) {
+                hp.copies.clear();
+                return;
+            }
+            hp.copies[t] = c;
+            const size_t chunk = 4ull*1024*1024;
+            for (size_t o = 0; o < ggml_nbytes(t); o += chunk) {
+                chunks.emplace_back((const char *) t->data + o, (char *) mem + offset + o);
+                sizes.push_back(std::min(chunk, ggml_nbytes(t) - o));
+            }
+            offset += GGML_PAD(ggml_nbytes(t), 4096);
+        }
+        std::atomic<size_t> next{0};
+        std::vector<std::thread> threads;
+        for (int i = 0; i < 16; i++) {
+            threads.emplace_back([&] {
+                for (size_t k; (k = next.fetch_add(1)) < chunks.size(); ) {
+                    memcpy(chunks[k].second, chunks[k].first, sizes[k]);
+                }
+            });
+        }
+        for (auto & t : threads) {
+            t.join();
+        }
+        LLAMA_LOG_INFO("%s: the CPU reads its own copy of %zu expert tensors, %.2f GiB, copied in %.1f s\n", __func__,
+                weights.size(), size/1073741824.0, (ggml_time_us() - t_start)*1e-6);
+#endif
     }
 
     // the threads of the context for a graph of n_tokens tokens, as llama_context::graph_compute picks them
@@ -1914,6 +2006,10 @@ struct llama_moe_cache::impl {
             }
             offset += GGML_PAD(ggml_nbytes(arg), 64);
             map[t] = arg;
+        }
+
+        for (const auto & c : hp.copies) {
+            map[c.first] = c.second;
         }
 
         ggml_tensor * out = llama_moe_cache_copy_graph(ctx, t_res, map);
