@@ -7,8 +7,8 @@ You are working on the target PC. Measure before you optimise, and let the measu
 ## Hardware and system
 
 - CPU: Threadripper 2990WX, 32 cores / 64 threads, Zen+ (`znver1`), AVX2 only, no AVX-512. Zen+ splits 256-bit operations into two halves.
-- CPU layout: four dies of 8 cores. Only two dies have memory controllers. The other two reach RAM through a neighbouring die.
-- RAM: 256 GB DDR4, quad channel. Speed not confirmed.
+- CPU layout: four dies of 8 cores. Only nodes 0 and 2 have memory. The other two dies reach RAM through a neighbouring die and only slow the experts down. CPUs 22 and 54 are reserved for NVIDIA interrupts.
+- RAM: 224 GB DDR4-2400 in 7 of 8 slots (measured 2026-12-29; it was meant to be 256). Slot `CHANNEL A / DIMM 1` is empty, so part of node 0 runs on one channel. Reads reach 37 to 45 GB/s. Details: `docs/hardware.md`.
 - GPU: Radeon RX Vega 56, 8 GB HBM2 (Vega 10, gfx900), PCIe 3.0 x16. It has fast FP16, but no integer dot product and no cooperative matrices.
 - Board: ASRock X399 Taichi
 - OS: Gentoo Linux, Mesa/RADV. Use the Vulkan backend, not ROCm.
@@ -17,7 +17,8 @@ You are working on the target PC. Measure before you optimise, and let the measu
 
 - Mistral 5 Nano, released as `NemoChonk-Nano-95B-A7B-Preview`: 95.2B total, about 6.7B active
 - 512 experts, 10 routed per token plus 1 shared
-- Starting file: Unsloth `UD-Q4_K_XL` GGUF, about 53 GB, of which about 46.5 GB is experts
+- Starting file: Unsloth `UD-Q4_K_XL` GGUF, 53.4 GB, of which 47.9 GB is experts in MXFP4. All other matrices are Q8_0
+- 40 layers: 28 with experts, 8 with attention and a K/V cache, 32 recurrent. One expert is 3.34 MB
 - Needs llama.cpp b13465 or newer
 - Do not use 1-bit or 2-bit quants. They reportedly break diffs and tool calls.
 
@@ -35,7 +36,7 @@ These are estimates, not promises. Replace them once you have a baseline.
 1. Only about 0.9 GB of expert weights per token should come from RAM (46.5 GB x 10/512). At roughly 60 GB/s that is about 15 ms, so RAM bandwidth alone should not cap generation below the target. CPU-GPU synchronisation on each layer and kernel speed are the main suspects.
 2. After the non-expert weights, compute buffers and context, only about 1.5-2 GB of VRAM is left for an expert cache. Uploading every miss over PCIe 3.0 would limit generation to about 14 tok/s, so the CPU should compute most misses.
 3. For prompts, streaming all experts takes about 3.7 s per pass. That caps a 2,048-token micro-batch at about 550 tok/s and a 256-token one at about 70.
-4. The AMD driver resets the GPU if one compute job runs longer than about 2 seconds. Large micro-batches therefore need to be split into shorter GPU submissions.
+4. The AMD driver resets the GPU if one compute job runs longer than about 2 seconds (confirmed: `lockup_timeout` is 2000 ms by default in this kernel). Large micro-batches therefore need to be split into shorter GPU submissions.
 
 ## Prior work to review
 
@@ -210,7 +211,7 @@ Keep it if generation is at least 15% faster and the output passes the checks be
 ### Phase 4: CPU and NUMA, only if the profile points there
 
 1. AVX2 expert kernels tuned for Zen+. Compare against Veltra's approach.
-2. Try one copy of the experts on each memory node. With 256 GB of RAM, two copies (about 93 GB) are affordable.
+2. Try one copy of the experts on each memory node. With 224 GB of RAM, two copies (about 96 GB) are affordable.
 
 ## Correctness checks
 
