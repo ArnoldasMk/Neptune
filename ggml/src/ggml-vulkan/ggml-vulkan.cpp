@@ -1027,6 +1027,67 @@ static vk_command_buffer* ggml_vk_create_cmd_buffer(vk_device& device, vk_comman
     return &p.cmd_buffers[p.cmd_buffers.size()-1];
 }
 
+struct vk_timeline {
+    static constexpr uint32_t N = 4096;
+    struct sub { int64_t t_record = 0; int64_t t_submit = 0; };
+    FILE *                                       file = nullptr;
+    vk::QueryPool                                pool;
+    std::vector<sub>                             subs;
+    std::vector<std::pair<int64_t, const char *>> marks;
+    std::mutex                                   mutex;
+};
+
+static vk_timeline & ggml_vk_get_timeline() {
+    static vk_timeline tl;
+    static const bool init = [] {
+        const char * path = getenv("GGML_VK_TIMELINE");
+        tl.file = path ? fopen(path, "w") : nullptr;
+        return true;
+    }();
+    (void) init;
+    return tl;
+}
+
+static int64_t ggml_vk_timeline_now() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool ggml_vk_timeline_enabled() {
+    return ggml_vk_get_timeline().file != nullptr;
+}
+
+void ggml_vk_timeline_mark(const char * what) {
+    auto & tl = ggml_vk_get_timeline();
+    if (tl.file != nullptr) {
+        std::lock_guard<std::mutex> lock(tl.mutex);
+        tl.marks.push_back({ ggml_vk_timeline_now(), what });
+    }
+}
+
+// called when the device is idle
+void ggml_vk_timeline_flush(const vk_device & device) {
+    auto & tl = ggml_vk_get_timeline();
+    if (tl.file == nullptr || tl.subs.empty()) {
+        return;
+    }
+    std::vector<uint64_t> ts(2*tl.subs.size());
+    const auto res = device->device.getQueryPoolResults(tl.pool, 0, ts.size(), ts.size()*sizeof(uint64_t), ts.data(), sizeof(uint64_t), vk::QueryResultFlagBits::e64);
+    if (res == vk::Result::eSuccess) {
+        std::lock_guard<std::mutex> lock(tl.mutex);
+        for (size_t i = 0; i < tl.subs.size(); i++) {
+            const double p = device->properties.limits.timestampPeriod;
+            fprintf(tl.file, "S %lld %lld %.0f %.0f\n", (long long) tl.subs[i].t_record, (long long) tl.subs[i].t_submit, ts[2*i]*p, ts[2*i + 1]*p);
+        }
+        for (const auto & m : tl.marks) {
+            fprintf(tl.file, "M %lld %s\n", (long long) m.first, m.second);
+        }
+        fprintf(tl.file, "G\n");
+        fflush(tl.file);
+        tl.marks.clear();
+    }
+    tl.subs.clear();
+}
+
 void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
     if (ctx->seqs.empty()) {
         if (fence) {
@@ -1100,6 +1161,14 @@ void ggml_vk_submit(vk_context& ctx, vk::Fence fence) {
     }
 
     ctx->p->q->handle->submit(submit_infos, fence);
+
+    if (ctx->timeline_idx >= 0) {
+        auto & tl = ggml_vk_get_timeline();
+        if ((size_t) ctx->timeline_idx < tl.subs.size()) {
+            tl.subs[ctx->timeline_idx].t_submit = ggml_vk_timeline_now();
+        }
+        ctx->timeline_idx = -1;
+    }
 
     ctx->seqs.clear();
 }
@@ -7505,6 +7574,9 @@ void ggml_vk_ctx_end(vk_context& ctx) {
         vk_instance.pfn_vkCmdEndDebugUtilsLabelEXT(ctx->s->buffer->buf);
     }
 
+    if (ctx->timeline_idx >= 0) {
+        ctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, ggml_vk_get_timeline().pool, 2*ctx->timeline_idx + 1);
+    }
     ctx->s->buffer->buf.end();
     ctx->s = nullptr;
 }
@@ -7517,6 +7589,17 @@ void ggml_vk_ctx_begin(vk_device& device, vk_context& subctx, bool one_time) {
 
     subctx->seqs.push_back({ ggml_vk_begin_submission(device, *subctx->p, one_time) });
     subctx->s = subctx->seqs[subctx->seqs.size() - 1].data();
+
+    subctx->timeline_idx = -1;
+    if (auto & tl = ggml_vk_get_timeline(); tl.file != nullptr && one_time && tl.subs.size() < vk_timeline::N) {
+        if (!tl.pool) {
+            tl.pool = device->device.createQueryPool({ {}, vk::QueryType::eTimestamp, 2*vk_timeline::N });
+        }
+        subctx->timeline_idx = tl.subs.size();
+        tl.subs.push_back({ ggml_vk_timeline_now(), 0 });
+        subctx->s->buffer->buf.resetQueryPool(tl.pool, 2*subctx->timeline_idx, 2);
+        subctx->s->buffer->buf.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, tl.pool, 2*subctx->timeline_idx);
+    }
 
     if (vk_instance.debug_utils_support) {
         // outermost region, one per command buffer, so the gaps between submits stand out
@@ -17814,6 +17897,10 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
         }
         ctx->compute_ctx.reset();
     }
+    if (ggml_vk_timeline_enabled()) {
+        ggml_vk_timeline_mark("sync");
+        ggml_vk_timeline_flush(ctx->device);
+    }
 }
 
 static void ggml_backend_vk_synchronize(ggml_backend_t backend) {
@@ -18820,6 +18907,7 @@ static bool ggml_vk_graph_replay(ggml_backend_vk_context * ctx, vk_cached_graph 
 }
 
 static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
+    ggml_vk_timeline_mark("graph");
     VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
 
@@ -21584,6 +21672,11 @@ std::string vk_perf_logger::get_node_fusion_name(const ggml_tensor * node, const
             " K=" << node->ne[0] <<
             " (" << node->src[0]->ne[0] << "," << node->src[0]->ne[1] << "," << node->src[0]->ne[2] << "," << node->src[0]->ne[3] << ")";
         return name.str();
+    }
+    if (node->op == GGML_OP_CUSTOM) {
+        // internal ops: the name of the tensor without the layer, and the size of the expert tensor
+        const std::string name = node->name;
+        return fusion_str + "CUSTOM " + name.substr(0, name.find_last_of('-')) + (node->src[0] ? " src0 " + std::string(node->src[0]->name).substr(0, 5) : "");
     }
     return fusion_str + ggml_op_name(node->op);
 }

@@ -1193,6 +1193,9 @@ struct llm_graph_context {
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 
+    // build_moe_ffn calls this before it reads the result of the experts
+    std::function<void()> moe_overlap;
+
     const llm_graph_cb & cb_func;
 
     llm_graph_result * res;

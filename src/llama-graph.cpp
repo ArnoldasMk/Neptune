@@ -2819,6 +2819,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(experts, "ffn_moe_weighted", il);
     }
 
+    // the experts that the host computes are read below: nodes that do not depend on them can run meanwhile
+    if (moe_overlap) {
+        moe_overlap();
+    }
+
     ggml_build_forward_expand(gf, experts);
 
     ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };

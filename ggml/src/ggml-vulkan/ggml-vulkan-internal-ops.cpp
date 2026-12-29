@@ -267,6 +267,7 @@ static void ggml_vk_host_caller_main(vk_host_caller * hc) {
             if (call == nullptr) {
                 hc->device.resetFences({ hc->fence });
             }
+            ggml_vk_timeline_mark("called");
             void (*fn)(void *) = call ? call->fn   : hc->fn;
             void * user        = call ? call->user : hc->user;
             if (hc->prof > 0) {
@@ -284,6 +285,7 @@ static void ggml_vk_host_caller_main(vk_host_caller * hc) {
             } else {
                 fn(user);
             }
+            ggml_vk_timeline_mark("served");
             if (hc->events > 1) {
                 std::atomic_thread_fence(std::memory_order_seq_cst);
                 hc->device.setEvent(call->served);

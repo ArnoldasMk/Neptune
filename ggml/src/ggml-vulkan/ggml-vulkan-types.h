@@ -1378,11 +1378,18 @@ struct vk_context_struct {
     std::vector<std::string> debug_labels;
 
     vk_command_pool * p {};
+
+    int timeline_idx = -1; // GGML_VK_TIMELINE
 };
 
 typedef std::shared_ptr<vk_context_struct> vk_context;
 
 typedef std::weak_ptr<vk_context_struct> vk_context_ref;
+
+// GGML_VK_TIMELINE=FILE: writes the times of each submission (record, submit, start and end on the device) and of each host call
+void ggml_vk_timeline_mark(const char * what);
+void ggml_vk_timeline_flush(const vk_device & device);
+bool ggml_vk_timeline_enabled();
 
 struct ggml_vk_garbage_collector {
     std::vector<vk_semaphore> tl_semaphores;
