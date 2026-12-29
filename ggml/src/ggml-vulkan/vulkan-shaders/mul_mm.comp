@@ -288,6 +288,10 @@ void main() {
 
     const uint tiwr = tiw % (WSUBM / TM);
     const uint tiwc = tiw / (WSUBM / TM);
+
+    // Rows of one invocation are TROW apart, so neighbouring invocations read neighbouring rows of buf_a.
+    // With consecutive rows per invocation, every fourth one hits the same shared memory bank (32 banks of 4 bytes).
+    const uint TROW = WSUBM / TM;
 #endif
 
     const uint warp_r = warp_i % (BM / WM);
@@ -408,7 +412,9 @@ void main() {
 
     for (uint block = start_k; block < end_k; block += BK) {
         [[unroll]] for (uint l = 0; l < BM; l += loadstride_a) {
-            load_a_to_shmem(pos_a, loadr_a, loadc_a + l, ir * BM + loadc_a + l, block, end_k);
+            if (loadstride_a <= BM || loadc_a < BM) {
+                load_a_to_shmem(pos_a, loadr_a, loadc_a + l, ir * BM + loadc_a + l, block, end_k);
+            }
         }
         #ifdef MUL_MAT_ID
         if (gl_LocalInvocationID.x < required_work_items) {
@@ -454,10 +460,10 @@ void main() {
             [[unroll]] for (uint wsir = 0; wsir < WMITER; wsir++) {
                 [[unroll]] for (uint j = 0; j < TM; j++) {
                 #if defined(DATA_A_F32) || defined(DATA_A_F16)
-                    cache_a[wsir * TM + j].xy = buf_a[(warp_r * WM + wsir * WSUBM + tiwr * TM + j) * SHMEM_STRIDE + 2 * i    ];
-                    cache_a[wsir * TM + j].zw = buf_a[(warp_r * WM + wsir * WSUBM + tiwr * TM + j) * SHMEM_STRIDE + 2 * i + 1];
+                    cache_a[wsir * TM + j].xy = buf_a[(warp_r * WM + wsir * WSUBM + tiwr + j * TROW) * SHMEM_STRIDE + 2 * i    ];
+                    cache_a[wsir * TM + j].zw = buf_a[(warp_r * WM + wsir * WSUBM + tiwr + j * TROW) * SHMEM_STRIDE + 2 * i + 1];
                 #else
-                    cache_a[wsir * TM + j] = buf_a[(warp_r * WM + wsir * WSUBM + tiwr * TM + j) * SHMEM_STRIDE + i];
+                    cache_a[wsir * TM + j] = buf_a[(warp_r * WM + wsir * WSUBM + tiwr + j * TROW) * SHMEM_STRIDE + i];
                 #endif
                 }
             }
@@ -599,7 +605,7 @@ void main() {
     [[unroll]] for (uint wsic = 0; wsic < WNITER; wsic++) {
         [[unroll]] for (uint wsir = 0; wsir < WMITER; wsir++) {
 
-            const uint dr_warp = dr + wsir * WSUBM + tiwr * TM;
+            const uint dr_warp = dr + wsir * WSUBM + tiwr;
             const uint dc_warp = dc + wsic * WSUBN + tiwc * TN;
             [[unroll]] for (uint cc = 0; cc < TN; cc++) {
 #ifdef MUL_MAT_ID
@@ -611,28 +617,28 @@ void main() {
                 [[unroll]] for (uint cr = 0; cr < TM / 2; cr++) {
                     const uint sums_idx = (wsic * TN + cc) * WMITER * (TM / 2) + wsir * (TM / 2) + cr;
 #ifdef MUL_MAT_ID
-                    if (dr_warp + 2 * cr < p.M) {
-                        data_d[row_idx.y * p.batch_stride_d + row_idx.x * p.stride_d + dr_warp + 2 * cr] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].x), dr_warp + 2 * cr, expert_idx));
+                    if (dr_warp + 2 * cr * TROW < p.M) {
+                        data_d[row_idx.y * p.batch_stride_d + row_idx.x * p.stride_d + dr_warp + 2 * cr * TROW] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].x), dr_warp + 2 * cr * TROW, expert_idx));
                     }
-                    if (dr_warp + 2 * cr + 1 < p.M) {
-                        data_d[row_idx.y * p.batch_stride_d + row_idx.x * p.stride_d + dr_warp + 2 * cr + 1] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].y), dr_warp + 2 * cr + 1, expert_idx));
+                    if (dr_warp + (2 * cr + 1) * TROW < p.M) {
+                        data_d[row_idx.y * p.batch_stride_d + row_idx.x * p.stride_d + dr_warp + (2 * cr + 1) * TROW] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].y), dr_warp + (2 * cr + 1) * TROW, expert_idx));
                     }
 #else
                     if (stream_k) {
-                        const uint scratch_offset = group_idx * BM * BN + (dc_warp + cc - ic * BN) * BM + dr_warp + 2 * cr - ir * BM;
+                        const uint scratch_offset = group_idx * BM * BN + (dc_warp + cc - ic * BN) * BM + dr_warp + 2 * cr * TROW - ir * BM;
                         if (stream_k_store_scratch) {
                             data_s[scratch_offset] = float(sums[sums_idx].x);
-                            data_s[scratch_offset + 1] = float(sums[sums_idx].y);
+                            data_s[scratch_offset + TROW] = float(sums[sums_idx].y);
                         } else {
-                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + 2 * cr] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].x), dr_warp + 2 * cr, 0));
-                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + 2 * cr + 1] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].y), dr_warp + 2 * cr + 1, 0));
+                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + 2 * cr * TROW] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].x), dr_warp + 2 * cr * TROW, 0));
+                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + (2 * cr + 1) * TROW] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].y), dr_warp + (2 * cr + 1) * TROW, 0));
                         }
                     } else {
-                        if (dr_warp + 2 * cr < p.M && dc_warp + cc < p.N) {
-                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + 2 * cr] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].x), dr_warp + 2 * cr, 0));
+                        if (dr_warp + 2 * cr * TROW < p.M && dc_warp + cc < p.N) {
+                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + 2 * cr * TROW] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].x), dr_warp + 2 * cr * TROW, 0));
                         }
-                        if (dr_warp + 2 * cr + 1 < p.M && dc_warp + cc < p.N) {
-                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + 2 * cr + 1] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].y), dr_warp + 2 * cr + 1, 0));
+                        if (dr_warp + (2 * cr + 1) * TROW < p.M && dc_warp + cc < p.N) {
+                            data_d[offsets + (dc_warp + cc) * p.stride_d + dr_warp + (2 * cr + 1) * TROW] = FLOAT_TO_D(apply_weight_scale(float(sums[sums_idx].y), dr_warp + (2 * cr + 1) * TROW, 0));
                         }
                     }
 #endif // MUL_MAT_ID
