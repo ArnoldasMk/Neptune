@@ -15,6 +15,7 @@
 #include "ggml.h"
 #include "common.h"
 #include "tiled/tiled.h"
+#include "neptune.h"
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
@@ -1859,6 +1860,16 @@ static void ggml_compute_forward_mul_mat_id(
     }
 
     ggml_barrier(params->threadpool);
+
+    // Neptune: all experts of the op at once, with prefetches from one expert to the next
+    if (src1->type != vec_dot_type && !params->use_ref && ggml_neptune_mxfp4_supported(src0, dst)) {
+        static_assert(sizeof(struct ggml_neptune_row) == sizeof(struct mmid_row_mapping), "same layout");
+        const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+        ggml_neptune_mxfp4_mul_mat_id(ith, nth, dst, (const char *) params->wdata, row_size, row_size*ne11,
+                matrix_row_counts, (const struct ggml_neptune_row *) matrix_rows, ids->ne[0]*ids->ne[1]);
+        ggml_compute_forward_mul_mat_id_scale(params, dst);
+        return;
+    }
 
     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
         const int64_t cne1 = matrix_row_counts[cur_a];
