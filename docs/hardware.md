@@ -3,6 +3,9 @@
 Measured on 2026-12-29 unless marked otherwise. Raw files are in `bench/phase0/`.
 Other programs of the user kept 1 to 7 cores busy, so bandwidth numbers are lower bounds.
 
+**Current hardware: 224 GB, channel A one module short.** The user decided on 2026-12-29 to treat this as given. Every result in this
+repository was measured in this state (column `ram` in `bench/results.csv`).
+
 ## Summary: what differs from the brief
 
 | Brief | Found |
@@ -41,6 +44,7 @@ Nodes 0 and 2 have memory (96 and 128 GB). Nodes 1 and 3 have none. Each die has
 **Part of node 0 runs on one channel.** Read in 1 GiB pieces, the first 51 of 72 GiB on node 0 reach about 23 GB/s and the
 last 21 about 17 GB/s. Node 2 shows no such step. One DDR4-2400 channel peaks at 19.2 GB/s. The kernel lists node 0 as
 separate ranges of 64 GB and 32 GB, which fits: the DIMM without a partner cannot be interleaved.
+By that layout the slow part is the physical range 0x1080000000 to 0x187fffffff (66 to 98 GiB), the last 32 GiB of node 0.
 
 **Pinned memory always lands on node 2**, whichever CPU allocates it. The amdgpu driver takes the pages from the node the
 card is attached to, and `numactl --interleave` has no effect on them. The CPU then reads them over two channels only.
@@ -69,3 +73,12 @@ The driver gives a compute job 2,000 ms before it resets the card (`lockup_timeo
 The kernel log (since 17 November) has page faults of the Vega on 14, 22 and 28 December 2026, all from `strata-poly`,
 a ROCm program. The last one ended in a GPU reset with VRAM lost; the PC kept running. The author of Tensor Vega reports
 similar hangs on the same card model, also with a ROCm program.
+
+## Memory and machine-check errors (kernel log since 3 December 2026)
+
+- No machine-check event in any boot. This proves little: the RAM has no ECC, so the kernel cannot see a flipped bit in it.
+- **20 December, 14:16 to 14:56: clear signs of corruption.** Five btrfs checksum failures, two general protection faults (Firefox, sway)
+  and a kernel page fault at `ffffffffbd0746f8`, where the register value gives `ffffffffb90746f8`: one flipped bit (bit 26).
+  They began 23 seconds after a boot that followed a restart into the BIOS setup (14:13), and none came after the boot at 15:23. This fits a BIOS setting that was
+  tried and taken back. The log does not say which one.
+- `/dev/sda` (Samsung 870 EVO 2TB) had read errors on 25 December. It does not hold the model.

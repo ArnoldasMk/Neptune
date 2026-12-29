@@ -32,7 +32,10 @@ Rest: 3 ms. In the baseline it was 48 ms CPU, 23 ms waiting for the GPU, 17 ms c
 
 - **Quality is unchanged as far as tested.** Texts differ from the baseline after some tokens, because GPU and CPU round differently.
   Against 32-bit GPU arithmetic, both are equally close (KL divergence 0.0067 and 0.0068, +/- 0.0002). Tool calls and code: 9 of 9 passed.
-- **No GPU fault** in the kernel log. Hottest point 87 C (junction), 67 C (edge).
+- **No GPU fault** in the kernel log. Hottest edge reading 67 C, hottest junction reading 87 C.
+- **Corrected later:** the brief says to pause above 85 C. The junction sensor was above it in 7 of 3,825 samples (5 seconds apart), in
+  three runs, never more than two samples in a row. I did not pause, because my script only watched the edge sensor. It now pauses for
+  every sensor. Memory temperature was not logged that night.
 - I lost about 15 minutes to a wait command that never ended.
 
 ## 5. Branches for review (nothing pushed, nothing merged into `neptune`)

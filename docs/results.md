@@ -1,7 +1,7 @@
 # Benchmark results
 
 Every timed run, failed experiments included. Written by `bench/report.py` from `bench/results.csv`, which also has the full
-commands. All values are tokens per second, measured on the target PC on 2026-12-29.
+commands. All values are tokens per second, measured on the target PC (224 GB, channel A one module short).
 
 - `gen`: 256 generated tokens, three different prompts. `4k`: a 4,096-token prompt.
 - Common command: `numactl --cpunodebind=0,2 --interleave=0,2 llama-server -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0

@@ -19,7 +19,8 @@ import argparse, csv, datetime, json, os, re, shlex, signal, statistics, subproc
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSV = os.path.join(ROOT, "bench", "results.csv")
 FIELDS = ["time", "tag", "test", "prompt", "run", "prompt_n", "prompt_tps", "gen_n", "gen_tps", "gen_ms_per_tok",
-          "wall_s", "other_cores", "vram_mib", "numa_file_gib", "numa_anon_gib", "text_sha", "commit", "env", "cmd"]
+          "wall_s", "other_cores", "vram_mib", "numa_file_gib", "numa_anon_gib", "text_sha", "commit", "env", "cmd", "ram", "paused_s"]
+RAM = "224 GB, channel A one module short"
 HZ = os.sysconf("SC_CLK_TCK")
 
 
@@ -74,6 +75,33 @@ def numa_gib(pid):
         pass
     s = lambda d: " ".join(f"N{k}={v:.1f}" for k, v in sorted(d.items()))
     return s(f), s(a)
+
+
+def junction():
+    try:
+        import glob
+        return int(open(glob.glob("/sys/class/drm/card1/device/hwmon/hwmon*/temp2_input")[0]).read()) / 1000
+    except (OSError, IndexError):
+        return 0
+
+
+def cool_down(limit=70, max_wait=120):
+    t0 = time.time()
+    while junction() > limit and time.time() - t0 < max_wait:
+        time.sleep(2)
+
+
+def paused(tag, since):
+    """seconds that gpurun.sh stopped the server because of heat, after the time since"""
+    total, start = 0, None
+    try:
+        for line in open(os.path.join(ROOT, "logs", tag + ".temps")):
+            w = line.split()
+            if w[0] == "PAUSED": start = int(w[1])
+            elif w[0] == "RESUMED" and start and start >= since - 1: total, start = total + int(w[1]) - start, None
+    except OSError:
+        pass
+    return total
 
 
 def vram():
@@ -138,6 +166,7 @@ def main():
                     k = {"4k": 4096, "12k": 12288}[test]; name = f"long+{r}"; prompt, n = long_[r * 512:r * 512 + k], 8
                     if len(prompt) < k:
                         raise SystemExit("bench/data/long.txt is too short")
+                cool_down()
                 quiet = wait_quiet(a.quiet_cores, a.max_wait)
                 b0, p0, w0 = busy_ticks(), proc_ticks(srv.pid), time.time()
                 res = ask(prompt, n); w = time.time() - w0
@@ -148,14 +177,15 @@ def main():
                            prompt_n=t["prompt_n"], prompt_tps=round(t["prompt_per_second"], 2), gen_n=t["predicted_n"],
                            gen_tps=round(t["predicted_per_second"], 3), gen_ms_per_tok=round(t["predicted_per_token_ms"], 3),
                            wall_s=round(w, 2), other_cores=round(oth, 1), vram_mib=vram(), numa_file_gib=nf, numa_anon_gib=na,
-                           text_sha=hashlib.sha1(res["content"].encode()).hexdigest()[:10], commit=commit, env=" ".join(a.env), cmd=shlex.join(cmd))
+                           text_sha=hashlib.sha1(res["content"].encode()).hexdigest()[:10], commit=commit, env=" ".join(a.env), cmd=shlex.join(cmd), ram=RAM, paused_s=paused(a.tag, w0))
                 rows.append(row)
                 new = not os.path.exists(a.csv)
                 with open(a.csv, "a", newline="") as f:
                     wr = csv.DictWriter(f, FIELDS)
                     if new: wr.writeheader()
                     wr.writerow(row)
-            sel = [x for x in rows if x["test"] == test]
+            sel = [x for x in rows if x["test"] == test and not x["paused_s"]]
+            if not sel: print(f"  {test}: every run was paused because of heat"); continue
             key = "gen_tps" if test == "gen" else "prompt_tps"
             v = [x[key] for x in sel]
             print(f"  {test:4s} {key} median {statistics.median(v):8.2f}  min {min(v):8.2f}  max {max(v):8.2f}  n={len(v)}"
