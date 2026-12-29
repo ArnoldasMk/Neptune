@@ -18971,6 +18971,12 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             flops_cap = 2'000'000'000ULL * ctx->device->shader_core_count;
         }
     }
+    // Neptune: upper limit of the work of one submission in GFLOP, 0 keeps the default of the device. Lower values give shorter jobs.
+    static const char * env_submit_gflop = getenv("GGML_VK_MAX_SUBMIT_GFLOP");
+    static const uint64_t max_submit_gflop = env_submit_gflop != nullptr ? std::strtoull(env_submit_gflop, nullptr, 10) : 0;
+    if (max_submit_gflop > 0) {
+        flops_cap = std::min<uint64_t>(flops_cap, max_submit_gflop * 1'000'000'000ULL);
+    }
     uint64_t expected_flops = ctx->last_total_flops;
     if (expected_flops < 1'000'000'000ULL) {
         // The previous graph says nothing about this one when a long prompt follows a few single tokens (e.g. in a
@@ -19014,6 +19020,9 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
         batch_flops = 0;
         if (submit_count < 3) {
             flops_per_submit *= 2;
+            if (max_submit_gflop > 0) {
+                flops_per_submit = std::min(flops_per_submit, flops_cap);
+            }
         }
         submit_count++;
     };
