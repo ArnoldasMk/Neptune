@@ -37,4 +37,52 @@ Known problems with some rows:
 | p4-mmap-off | gen | 8.83 | 8.51 to 9.56 | 3 | 3.5 | f5e347f46 | `GGML_NEPTUNE_MXFP4=0` |
 | p4-mmap-on | gen | 10.56 | 10.49 to 10.71 | 3 | 3.4 | f5e347f46 | none |
 | p4-mmap-on-t24 | gen | 10.80 | 10.76 to 11.32 | 3 | 3.9 | f5e347f46 | `-t 24` |
+| next-1536-s0 | gen | 15.02 | 13.95 to 15.42 | 3 | 4.2 | 9dacc1a75 | `-lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0` |
+| next-1536-s0.25 | gen | 14.36 | 13.50 to 14.58 | 3 | 0.8 | 376295cd9 | `-lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.25` |
+| next-1536-s0.5 | gen | 14.84 | 14.64 to 15.23 | 3 | 0.7 | 376295cd9 | `-lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.5` |
+| next-1536-s0.75 | gen | 12.17 | 11.88 to 12.53 | 3 | 0.8 | 376295cd9 | `-lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.75` |
+| next-1024-s0 | gen | 13.78 | 13.05 to 14.29 | 3 | 1.8 | 376295cd9 | `-lm none --moe-cache-mib 1024` |
+| next-2048-s0 | gen | 15.81 | 14.99 to 16.12 | 3 | 1.8 | 376295cd9 | `-lm none --moe-cache-mib 2048` |
+| next-2400-s0 | gen | 16.56 | 15.52 to 16.83 | 3 | 1.7 | 376295cd9 | `-lm none --moe-cache-mib 2400` |
+| next-1536-s0-4k | 4k | 74.69 | 74.64 to 74.94 | 3 | 1.7 | 376295cd9 | `-lm none --moe-cache-mib 1536` |
+| copy-1536-s0.5 | gen | 15.74 | 15.03 to 16.06 | 3 | 0.6 | 376295cd9 | `LLAMA_MOE_CACHE_CPU_COPY=1 -lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.5 -lv 4` |
+| copy-1536-s0.75 | gen | 15.39 | 14.26 to 15.75 | 3 | 2.7 | 376295cd9 | `LLAMA_MOE_CACHE_CPU_COPY=1 -lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.75 -lv 4` |
+| q-2300-s0.6-copy | gen | 16.56 | 16.35 to 16.90 | 3 | 6.3 | 376295cd9 | `LLAMA_MOE_CACHE_CPU_COPY=1 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.6` |
+| q-2300-s0.6-copy-bs | gen | 17.08 | 15.92 to 17.43 | 3 | 7.7 | 376295cd9 | `LLAMA_MOE_CACHE_CPU_COPY=1 -lm none --moe-cache-mib 2200 --moe-cache-cpu-share 0.6` |
+| ub512 | 4k | 113.73 | 113.16 to 113.83 | 3 | 8.7 | 376295cd9-dirty | `-ub 512 -lm none --moe-cache-mib 1024` |
+| ub1024 | 4k | 168.10 | 137.09 to 168.91 | 3 | 8.9 | 376295cd9-dirty | `-ub 1024 -lm none --moe-cache-mib 1024` |
+| ub1024-12k | 12k | 169.07 | 136.47 to 169.76 | 3 | 8.7 | 376295cd9-dirty | `-ub 1024 -lm none --moe-cache-mib 1024` |
+| fu-2300-s0.6 | gen | 18.60 | 18.55 to 19.17 | 3 | 7.7 | 88da3a841 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.6` |
+| fu-2300-s0.75 | gen | 19.60 | 18.64 to 19.90 | 3 | 5.5 | 88da3a841 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| fu-2300-s0.9 | gen | 19.23 | 18.88 to 19.88 | 3 | 1.5 | 88da3a841 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.9` |
+| fu-2300-s0.75-t12 | gen | 19.62 | 19.58 to 19.79 | 3 | 7.7 | 88da3a841 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| fu-2300-s0.75-t14 | gen | 19.10 | 18.90 to 19.41 | 3 | 8.7 | 88da3a841 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 14 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| fu-2300-s0.75-t20 | gen | 16.75 | 16.33 to 16.78 | 3 | 7.9 | 88da3a841 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 20 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| skip-off-1 | gen | 19.35 | 18.97 to 19.61 | 3 | 5.3 | 5f29beab2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_DISABLE_SLOT_SKIP=1 -t 12 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| skip-on-1 | gen | 19.26 | 18.51 to 20.00 | 3 | 7.9 | 5f29beab2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| skip-off-2 | gen | 19.56 | 19.20 to 19.94 | 3 | 8.0 | 5f29beab2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_DISABLE_SLOT_SKIP=1 -t 12 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| skip-on-2 | gen | 18.58 | 18.02 to 19.13 | 3 | 7.9 | 5f29beab2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75` |
+| bal-s0.75-off | gen | 19.28 | 19.09 to 20.18 | 3 | 7.9 | 5f29beab2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_DISABLE_SLOT_SKIP=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| bal-s0.6-on | gen | 17.63 | 17.44 to 17.97 | 3 | 8.0 | 5f29beab2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.6` |
+| bal-s0.6-off | gen | 17.33 | 16.94 to 17.80 | 3 | 3.5 | 5f29beab2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_DISABLE_SLOT_SKIP=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.6` |
+| confirm-base-1 | gen | 10.83 | 10.72 to 10.90 | 3 | 1.2 | 3d59933a6 | none |
+| confirm-base-1-4k | 4k | 24.60 | 24.60 to 24.60 | 1 | 1.8 | ed7d90e4a | none |
+| confirm-best-1 | gen | 18.83 | 18.29 to 19.42 | 3 | 1.2 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-best-1 | 4k | 166.91 | 109.23 to 168.07 | 3 | 1.8 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-base-2 | gen | 10.43 | 10.09 to 10.46 | 3 | 1.4 | ed7d90e4a | none |
+| confirm-base-2-4k | 4k | 22.11 | 22.11 to 22.11 | 1 | 1.7 | ed7d90e4a | none |
+| confirm-best-2 | gen | 18.17 | 18.05 to 18.77 | 3 | 0.9 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-best-2 | 4k | 167.07 | 109.04 to 168.30 | 3 | 1.7 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-base-3 | gen | 9.81 | 9.80 to 9.85 | 3 | 1.3 | ed7d90e4a | none |
+| confirm-base-3-4k | 4k | 22.32 | 22.32 to 22.32 | 1 | 1.7 | ed7d90e4a | none |
+| confirm-best-3 | gen | 18.23 | 18.03 to 18.32 | 3 | 1.0 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-best-3 | 4k | 166.88 | 108.79 to 167.80 | 3 | 1.7 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-base-4 | gen | 9.85 | 9.59 to 9.87 | 3 | 1.3 | ed7d90e4a | none |
+| confirm-base-4-4k | 4k | 21.02 | 21.02 to 21.02 | 1 | 1.7 | ed7d90e4a | none |
+| confirm-best-4 | gen | 18.71 | 18.08 to 19.30 | 3 | 1.0 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-best-4 | 4k | 166.83 | 106.04 to 168.02 | 3 | 1.7 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-base-5 | gen | 9.22 | 8.22 to 9.73 | 3 | 4.0 | ed7d90e4a | none |
+| confirm-base-5-4k | 4k | 20.51 | 20.51 to 20.51 | 1 | 4.4 | ed7d90e4a | none |
+| confirm-best-5 | gen | 17.81 | 17.78 to 18.94 | 3 | 5.0 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| confirm-best-5 | 4k | 168.54 | 106.00 to 169.41 | 3 | 8.8 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
 <!-- table end -->
