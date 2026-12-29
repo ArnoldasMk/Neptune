@@ -1,0 +1,8 @@
+one expert: 3.19 MiB; tokens per trace: code 511, chat 511, prose 511, longdoc 511
+different experts used, of 14336: {'code': 8483, 'chat': 7758, 'prose': 7817, 'longdoc': 9181}
+share of experts also used by the token before: {'code': 0.292, 'chat': 0.39, 'prose': 0.364, 'longdoc': 0.316}
+
+cache GiB  slots |       LRU |       LFU | llama.cpp |     fixed |      best   (mean of 4 traces)
+      1.0    321 |     34.3% |     30.8% |     37.2% |      2.4% |     54.8%
+      1.5    481 |     39.6% |     38.1% |     45.3% |      3.6% |     62.0%
+      2.0    642 |     45.0% |     44.0% |     50.8% |      5.1% |     67.2%
