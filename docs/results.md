@@ -101,4 +101,6 @@ Known problems with some rows:
 | ev1-3 | gen | 19.54 | 19.46 to 19.56 | 3 | 8.2 | 577c90b3f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
 | ev0-4 | gen | 19.18 | 18.68 to 19.39 | 3 | 8.1 | 577c90b3f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=0 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
 | ev1-4 | gen | 19.91 | 19.51 to 20.43 | 3 | 4.5 | 577c90b3f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| final | gen | 19.70 | 19.52 to 20.29 | 3 | 7.4 | f1401c0b9 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| final | 4k | 167.51 | 106.80 to 168.96 | 3 | 4.8 | f1401c0b9 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
 <!-- table end -->

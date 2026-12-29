@@ -1,34 +1,34 @@
-# State of the overnight run (read this first after a restart)
+# State (read this first after a restart)
 
-Deadline: 13:30 on 2026-12-29. Start the write-up (track D) at 12:45.
-The user approved: model download, unattended GPU tests. `polystrata-qwen4.service` was off before the run and stays off.
+The overnight run of 2026-12-29 is finished. Report: `docs/MORNING.md`. Nothing is running.
 
 ## Done
 
-- Phase 0: `docs/hardware.md`
-- Model downloaded to `models-local/`, checksums verified
-- Benchmark and quality scripts: `bench/`
-- First baseline with the command of the brief, `-ub 256`: 10.2 tok/s generation, 22.7 tok/s on a 4K prompt
-- `phase2-vulkan-cache` (#34984) builds, 13 of 13 supported cache tests pass
-- `phase2-cpu-share` (#34968) builds, 23 of 23 supported cache tests pass
-- `phase3-split-submit`: committed, not benchmarked
-- Tensor Vega review: `docs/tensor-vega-review.md`
+- Phase 0 and 1: `docs/hardware.md`, `docs/results.md`, `docs/decisions.md`
+- Phase 2: #34984 on `phase2-vulkan-cache`, #34968 on `phase2-cpu-share`
+- Phase 3: job splitting on `phase3-split-submit`, Tensor Vega review in `docs/tensor-vega-review.md`, patch 0003 on `phase3-tensor-vega`
+- Phase 4: expert kernel on `phase4-avx2`, experts split over the NUMA nodes on `neptune-next`
+- Everything that helped is on `neptune-next` (worktree `wt/next`). It is not merged into `neptune`
 
-## Next
+## Open
 
-1. Sweeps (track A4): threads, cache size, CPU share, load mode, micro-batch
-2. Profile, then the 5x confirmation
-3. Benchmark the phase 2 branches
+- `-ngl 0` runs and the compiler comparison (track B2, B3)
+- Overlap uploads with GPU compute for prompts (phase 3.2)
+- Prefetch of predicted experts by the idle CPU (`docs/ideas-veltra-strata.md`)
+- Why the first long prompt after a start is slower (107 against 167 tok/s)
+- `GGML_VK_HOST_CALL_EVENTS=2` is written but not tested. It can cause a GPU reset if the server is killed: only with the user present
 
-## How to resume
+## How to work with it
 
 ```
-bench/preload.sh                      # model into RAM, interleaved over nodes 0 and 2 (1 minute)
-T=16 UB=256 bench/run.sh TAG gen,4k 3 . --            # main tree; use wt/p2, wt/p2s or wt/p3 for the branches
-bench/build.sh $PWD/wt/p2             # rebuild a branch
-bench/quality.py compare base NAME    # after bench/quality.py save NAME -- <server command>
+bench/serve.sh                              # best configuration on port 8080
+bench/preload.sh                            # spreads the model over nodes 0 and 2, before every baseline (memory-mapped) run
+T=16 UB=256 bench/run.sh TAG gen,4k 3 . --  # timed run; the 4th argument is the tree: . or wt/next, wt/tv, wt/p2 ...
+bench/build.sh $PWD/wt/next                 # rebuild a tree
+bench/quality.py save NAME --env K=V -- <server command> ; bench/quality.py compare base NAME
+python3 bench/report.py                     # rebuilds the table in docs/results.md
 ```
 
-- If `logs/GPU_STOP` exists, a GPU fault happened: no more GPU work tonight.
-- Never wait with `pgrep -f <text>`: it matches its own shell. Use process IDs.
-- Worktrees: `wt/p2` (phase2-vulkan-cache), `wt/p2s` (phase2-cpu-share), `wt/p3` (phase3-split-submit)
+- If `logs/GPU_STOP` exists, a GPU fault happened. Read it before any GPU work.
+- Loading with `-lm none` moves the page cache to node 0 over time. Run `bench/preload.sh` again before a baseline.
+- Never wait with `pgrep -f <text>`: it matches its own shell.
