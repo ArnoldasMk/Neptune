@@ -1,0 +1,20 @@
+bw,T=8,cpus=0-7,nodes=0,median 23.59 GB/s (min 23.09 max 24.74),182.10 ms
+bw,T=8,cpus=8-15,nodes=2,median 32.39 GB/s (min 31.89 max 32.69),132.60 ms
+bw,T=8,cpus=8-15,nodes=0,median 18.13 GB/s (min 18.10 max 18.17),236.88 ms
+bw,T=7,cpus=16-21,23,nodes=0,median 17.51 GB/s (min 17.44 max 17.58),245.35 ms
+bw,T=7,cpus=16-21,23,nodes=2,median 18.46 GB/s (min 18.42 max 18.48),232.68 ms
+bw,T=8,cpus=24-31,nodes=2,median 5.38 GB/s (min 4.87 max 5.64),798.33 ms
+bw,T=8,cpus=24-31,nodes=0,median 5.89 GB/s (min 5.66 max 6.74),729.54 ms
+bw,T=16,cpus=0-15,nodes=0,2,median 44.80 GB/s (min 44.38 max 45.26),95.87 ms
+bw,T=8,cpus=0-3,8-11,nodes=0,2,median 38.30 GB/s (min 37.96 max 38.51),112.15 ms
+bw,T=31,cpus=0-21,23-31,nodes=0,2,median 34.06 GB/s (min 19.93 max 38.37),126.11 ms
+bw,T=15,cpus=16-21,23-31,nodes=0,2,median 18.56 GB/s (min 13.19 max 24.32),231.41 ms
+bw,T=32,cpus=0-15,32-47,nodes=0,2,median 43.92 GB/s (min 40.71 max 44.73),97.78 ms
+lat,cpu0,node0,111.3 ns (THP=off)
+lat,cpu0,node2,169.0 ns (THP=off)
+lat,cpu8,node0,166.6 ns (THP=off)
+lat,cpu8,node2,110.1 ns (THP=off)
+lat,cpu16,node0,184.6 ns (THP=off)
+lat,cpu16,node2,178.9 ns (THP=off)
+lat,cpu24,node0,503.9 ns (THP=off)
+lat,cpu24,node2,372.7 ns (THP=off)
