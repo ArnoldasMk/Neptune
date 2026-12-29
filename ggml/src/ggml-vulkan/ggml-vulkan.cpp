@@ -18971,9 +18971,21 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             flops_cap = 2'000'000'000ULL * ctx->device->shader_core_count;
         }
     }
+    uint64_t expected_flops = ctx->last_total_flops;
+    if (expected_flops < 1'000'000'000ULL) {
+        // The previous graph says nothing about this one when a long prompt follows a few single tokens (e.g. in a
+        // draft context). Count this graph, so that a large one is not submitted as a few undivided jobs.
+        uint64_t graph_flops = 0;
+        for (int i = 0; i < cgraph->n_nodes; i++) {
+            graph_flops += ggml_vk_get_node_flops(cgraph->nodes[i]);
+        }
+        if (graph_flops >= 4'000'000'000ULL) {
+            expected_flops = graph_flops;
+        }
+    }
     // small graphs gain nothing from splitting, each submit costs CPU time
-    uint64_t flops_per_submit = ctx->last_total_flops < 1'000'000'000ULL ? 0 :
-        std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
+    uint64_t flops_per_submit = expected_flops < 1'000'000'000ULL ? 0 :
+        std::clamp(expected_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
 
     auto const submit_after = [&](int start, int end) {
         if (ctx->device->serialize_submissions && !ctx->device->device_lost) {
