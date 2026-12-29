@@ -46,8 +46,8 @@ Rest: 3 ms. In the baseline it was 48 ms CPU, 23 ms waiting for the GPU, 17 ms c
 
 ## 6. Decisions for you
 
-1. **Check the RAM.** Linux sees 7 of 8 modules (224 GB): slot "Channel A, DIMM 1" reads as empty, and that slows a third of node 0.
-   Is a module missing or loose? The RAM also runs at 2400 MT/s although the modules are sold as 3200. I recommend fixing the slot first.
+1. **Check the RAM.** Linux sees 7 of 8 modules (224 GB): slot "Channel A, DIMM 1" reads as empty. That would explain why
+   part of node 0 is about 25% slower (measured). Is a module missing or loose? The RAM also runs at 2400 MT/s although the modules are sold as 3200. I recommend fixing the slot first.
 2. **Merge `neptune-next` into `neptune`?** I recommend yes, after you have used it for a day.
 3. **Next step?** I recommend letting the idle CPU load the next layer's experts in advance: 3 to 5 ms less per token (estimate).
 4. **`polystrata-qwen4.service` is still off.** It cannot run next to Neptune, both need the whole Vega.
