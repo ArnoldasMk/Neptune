@@ -3509,11 +3509,16 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
         }
 
         // add the copies now, so that the matmuls of the experts follow each other in the graph as they do with a slot map
-        ggml_build_forward_expand(g.gf, filled);
+        // with a host part they come after the call: the host does not have to wait for them
+        if (!share) {
+            ggml_build_forward_expand(g.gf, filled);
+        }
 
         ggml_tensor * book = pimpl->build_book(ctx0, pimpl->groups[ig], key_il, assign);
         ggml_backend_sched_set_tensor_backend(g.sched, book, pimpl->backend(il));
-        ggml_build_forward_expand(g.gf, book);
+        if (!share) {
+            ggml_build_forward_expand(g.gf, book);
+        }
 
         auto plane = [&](ggml_tensor * lookup, int k) {
             return ggml_view_2d(ctx0, lookup, selected_experts->ne[0], selected_experts->ne[1], selected_experts->ne[0]*sizeof(int32_t), k*lookup->nb[1]);
@@ -3534,6 +3539,10 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
             res.host_ids = plane(assign, 4);
         }
 
+        if (share) {
+            res.deferred[0] = filled;
+            res.deferred[1] = book;
+        }
         return res;
     }
 
@@ -3589,6 +3598,12 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const 
             ggml_backend_sched_set_tensor_backend(g.sched, ticket, pimpl->backend(lookup.il));
             g.cb(ticket, "ffn_moe_host_call", lookup.il);
             ggml_build_forward_expand(g.gf, ticket);
+        }
+    }
+
+    for (ggml_tensor * t : lookup.deferred) {
+        if (t != nullptr) {
+            ggml_build_forward_expand(g.gf, t);
         }
     }
 
