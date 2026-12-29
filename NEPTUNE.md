@@ -24,19 +24,25 @@ You are working on the target PC. Measure before you optimise, and let the measu
 
 ## Targets
 
-These are estimates, not promises. Replace them once you have a baseline.
+Measured on 2026-12-29. "Next" values are estimates.
 
-| | Reference | Target |
-|---|---|---|
-| Generation | 16 tok/s (a different model, Qwen3.8 Flash Q4 on Strata) | 30-45 tok/s |
-| Prompt processing | 150 tok/s (same) | 400-600 tok/s |
+| | First baseline | Now (`neptune-next`) | Old target | Next |
+|---|---|---|---|---|
+| Generation | 10.8 tok/s | 19.8 tok/s | 30-45 tok/s | 22-25 tok/s (estimate) |
+| 4K prompt | 22 tok/s | 167 tok/s, 187 with micro-batch 2048 | 400-600 tok/s | 250-300 tok/s (estimate) |
 
-## Working theory (verify it)
+The old targets are out of reach on this card without a new idea. For generation, the GPU's own part of a token takes 28 ms, so even
+experts that cost nothing would give about 27 tok/s. For prompts, GPU compute alone allows about 340 tok/s.
 
-1. Only about 0.9 GB of expert weights per token should come from RAM (46.5 GB x 10/512). At roughly 60 GB/s that is about 15 ms, so RAM bandwidth alone should not cap generation below the target. CPU-GPU synchronisation on each layer and kernel speed are the main suspects.
-2. After the non-expert weights, compute buffers and context, only about 1.5-2 GB of VRAM is left for an expert cache. Uploading every miss over PCIe 3.0 would limit generation to about 14 tok/s, so the CPU should compute most misses.
-3. For prompts, streaming all experts takes about 3.7 s per pass. That caps a 2,048-token micro-batch at about 550 tok/s and a 256-token one at about 70.
-4. The AMD driver resets the GPU if one compute job runs longer than about 2 seconds (confirmed: `lockup_timeout` is 2000 ms by default in this kernel). Large micro-batches therefore need to be split into shorter GPU submissions.
+## Working theory (checked on 2026-12-29)
+
+1. **Confirmed, with other numbers.** A token needs 0.94 GB of experts. RAM delivers 41 GB/s of scattered experts, not 60, so 23 ms.
+   In the baseline the CPU needed 48 ms because its kernel waited for RAM, plus 17 ms for copies and 23 ms of waiting for the GPU.
+2. **Confirmed.** A cache of 1.8 GB hits 41%. Uploading all other experts took 41 ms of a token. The CPU should compute most misses, but
+   that only paid off after it got a faster kernel and experts split over both memory nodes.
+3. **Only half of it.** Uploads take about 3 s per micro-batch. But GPU compute takes another 3 ms per token, so micro-batches above
+   2048 no longer help.
+4. **Not seen.** No GPU timeout up to micro-batch 4096, with the job size fix (Tensor Vega 0014) and a limit of 100 GFLOP per job above 1024.
 
 ## Prior work to review
 
