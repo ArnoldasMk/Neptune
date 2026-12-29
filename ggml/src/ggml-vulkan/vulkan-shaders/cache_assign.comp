@@ -79,9 +79,7 @@ void main() {
     barrier();
 
     for (int i = tid; i < n_ids; i += BLOCK_SIZE) {
-        const int e = ids.v[i];
-        s_ids[i]  = e;
-        s_slot[e] = map.v[map_off + e];
+        s_ids[i] = ids.v[i];
     }
     barrier();
 
@@ -93,6 +91,7 @@ void main() {
                 s_uniq[n] = e;
                 s_pos[n]  = i;
                 s_copy[n] = 0;
+                s_slot[e] = map.v[map_off + e];
                 s_first[e] = ++n;
             }
         }
