@@ -152,3 +152,10 @@ a.out.*
 
 AGENTS.local.md
 .pi/SYSTEM.md
+
+# Neptune
+/build*/
+/bench/raw/
+/models-local/
+/refs/
+/logs/
