@@ -160,3 +160,4 @@ AGENTS.local.md
 /refs/
 /logs/
 /wt/
+build*.log
