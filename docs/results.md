@@ -85,4 +85,20 @@ Known problems with some rows:
 | confirm-base-5-4k | 4k | 20.51 | 20.51 to 20.51 | 1 | 4.4 | ed7d90e4a | none |
 | confirm-best-5 | gen | 17.81 | 17.78 to 18.94 | 3 | 5.0 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
 | confirm-best-5 | 4k | 168.54 | 106.00 to 169.41 | 3 | 8.8 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ev0-1 | gen | 19.35 | 19.22 to 19.93 | 3 | 8.0 | c4fa5b64f-dirty | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=0 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ev1-1 | gen | 20.16 | 19.90 to 20.52 | 3 | 7.8 | c4fa5b64f-dirty | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ev0-2 | gen | 19.28 | 18.67 to 19.33 | 3 | 8.0 | c4fa5b64f-dirty | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=0 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ev1-2 | gen | 19.66 | 19.09 to 19.83 | 3 | 7.9 | c4fa5b64f-dirty | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ub2048 | 4k | 187.15 | 185.63 to 187.96 | 3 | 8.8 | c4fa5b64f-dirty | `GGML_VK_MAX_SUBMIT_GFLOP=100 LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -c 16384 -t 12 -ub 2048 -lm none --moe-cache-mib 900 --moe-cache-cpu-share 0.75 -b 2048` |
+| ub2048 | gen | 17.82 | 17.76 to 17.89 | 3 | 8.0 | c4fa5b64f-dirty | `GGML_VK_MAX_SUBMIT_GFLOP=100 LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -c 16384 -t 12 -ub 2048 -lm none --moe-cache-mib 900 --moe-cache-cpu-share 0.75 -b 2048` |
+| tv-next-1 | 4k | 168.66 | 109.76 to 169.69 | 3 | 7.1 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| tv-tv-1 | 4k | 170.88 | 109.94 to 171.37 | 3 | 5.2 | 4d11bfbb2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| tv-next-2 | 4k | 168.46 | 108.53 to 169.17 | 3 | 8.7 | c4fa5b64f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| tv-tv-2 | 4k | 170.71 | 109.85 to 171.66 | 3 | 8.8 | 4d11bfbb2 | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ub4096-tv | 4k | 137.92 | 136.17 to 138.51 | 3 | 8.8 | 4d11bfbb2 | `GGML_VK_MAX_SUBMIT_GFLOP=100 LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -c 16384 -t 12 -ub 4096 -lm none --moe-cache-mib 600 --moe-cache-cpu-share 0.75 -b 4096` |
+| ub4096-tv | 12k | 183.15 | 182.18 to 183.33 | 3 | 8.8 | 4d11bfbb2 | `GGML_VK_MAX_SUBMIT_GFLOP=100 LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -c 16384 -t 12 -ub 4096 -lm none --moe-cache-mib 600 --moe-cache-cpu-share 0.75 -b 4096` |
+| ev0-3 | gen | 18.95 | 18.82 to 19.25 | 3 | 8.2 | 577c90b3f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=0 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ev1-3 | gen | 19.54 | 19.46 to 19.56 | 3 | 8.2 | 577c90b3f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ev0-4 | gen | 19.18 | 18.68 to 19.39 | 3 | 8.1 | 577c90b3f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=0 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
+| ev1-4 | gen | 19.91 | 19.51 to 20.43 | 3 | 4.5 | 577c90b3f | `LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 -t 12 -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75` |
 <!-- table end -->
