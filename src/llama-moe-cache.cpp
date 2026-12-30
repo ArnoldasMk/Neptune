@@ -1019,6 +1019,7 @@ struct llama_moe_cache::impl {
         ggml_backend_buffer_t buf      = nullptr;
         const void *          data     = nullptr;
         size_t                buf_size = 0;
+        uint64_t              uid      = 0; // of the buffers of all banks
 
         // size of the experts that the banks hold, without allocations: of those that a load would hold (see borrow)
         size_t n_bytes = 0;
@@ -1146,6 +1147,7 @@ struct llama_moe_cache::impl {
             bool fused = false;
             ggml_neptune_moe_layer fused_layer = {};
             const float * fused_x = nullptr;
+            int fused_tokens = 1;
         };
 
         bool    ok = false;
@@ -1241,6 +1243,12 @@ struct llama_moe_cache::impl {
 
     bool warmup_done = false; // set once, so re-reserves do not refill the cache
 
+    static uint32_t borrow_env() {
+        const char * env = getenv("LLAMA_MOE_CACHE_BORROW");
+        return env ? (uint32_t) std::max(0, atoi(env)) : 0;
+    }
+
+    uint32_t borrow_limited  = 0; // LLAMA_MOE_CACHE_BORROW
     uint32_t borrow_n_tokens = 0; // the graphs of ubatches up to this size keep the banks
     // the banks of the graph being built: build_borrow sets it at the start of each graph, read it only until that graph is reset
     const borrow_input * borrow_build = nullptr;
@@ -1273,6 +1281,11 @@ struct llama_moe_cache::impl {
         borrow_n_tokens = (uint32_t) max_batch;
         while (borrow_n_tokens > 0 && offloads(borrow_n_tokens)) {
             borrow_n_tokens--;
+        }
+        // LLAMA_MOE_CACHE_BORROW=N, for devices with a limit of the buffer size: the MoE cache uses the compute buffer in ubatches of up to N tokens
+        borrow_limited = borrow_env();
+        if (borrow_limited > 0) {
+            borrow_n_tokens = std::min(borrow_n_tokens, borrow_limited);
         }
 
         // Deduplicate physical expert weight tensors across looped virtual layers (e.g. inkling2_loop)
@@ -2090,9 +2103,9 @@ struct llama_moe_cache::impl {
 #endif
     }
 
-    // true if the CPU part of layer il is up, max(0, L*tanh(v/L))^2, down for one token: serve() then runs it as one operation
+    // true if the CPU part of layer il is up, max(0, L*tanh(v/L))^2, down for a few tokens: serve() then runs it as one operation
     bool match_fused(host_part::part & p, int32_t il, const ggml_tensor * x, const ggml_tensor * ids, const ggml_tensor * out) const {
-        if (hp.fused_graph == nullptr || hp.fused_layers[il].n_nodes == 0 || ids->ne[1] != 1 || ids->ne[0] > GGML_NEPTUNE_MAX_USED) {
+        if (hp.fused_graph == nullptr || hp.fused_layers[il].n_nodes == 0 || ids->ne[1] > GGML_NEPTUNE_MAX_TOKENS || ggml_nelements(ids) > GGML_NEPTUNE_MAX_USED) {
             return false;
         }
         std::vector<const ggml_tensor *> n;
@@ -2112,7 +2125,7 @@ struct llama_moe_cache::impl {
         for (int i = 1; ok && i < 6; i++) {
             ok = n[i]->src[0]->data == n[i - 1]->data && ggml_nelements(n[i]) == ggml_nelements(n[i - 1]);
         }
-        ok = ok && n[0]->src[0] == l.experts[0] && n[0]->src[1]->data == x->data && n[0]->src[1]->type == GGML_TYPE_F32 && ggml_nelements(x) == hp.fused_layers[il].n_in &&
+        ok = ok && n[0]->src[0] == l.experts[0] && n[0]->src[1]->data == x->data && n[0]->src[1]->type == GGML_TYPE_F32 && ggml_nelements(x) == hp.fused_layers[il].n_in*ids->ne[1] && ggml_is_contiguous(x) && ggml_is_contiguous(ids) &&
             n[6]->src[0] == l.experts[1] && n[6]->src[1]->data == n[5]->data && n[6] == out &&
             n[0]->src[2]->data == ids->data && n[6]->src[2]->data == ids->data && n[0]->src[3] == nullptr && n[6]->src[3] == nullptr &&
             scale(n[1], 1) == 0.0f && scale(n[3], 1) == 0.0f && scale(n[1], 0) > 0.0f && scale(n[3], 0) > 0.0f;
@@ -2121,11 +2134,12 @@ struct llama_moe_cache::impl {
             p.fused_layer.scale_in  = scale(n[1], 0);
             p.fused_layer.scale_out = scale(n[3], 0);
             p.fused_x = (const float *) x->data;
+            p.fused_tokens = ids->ne[1];
         }
         static bool logged = false;
         if (!logged) {
             logged = true;
-            LLAMA_LOG_INFO("%s: the CPU part of single tokens %s as one operation\n", __func__, ok ? "runs" : "does NOT run");
+            LLAMA_LOG_INFO("%s: the CPU part of up to %d tokens %s as one operation\n", __func__, GGML_NEPTUNE_MAX_TOKENS, ok ? "runs" : "does NOT run");
         }
         return ok;
     }
@@ -2373,7 +2387,7 @@ struct llama_moe_cache::impl {
         static const int prof = getenv("LLAMA_MOE_CACHE_PROF") ? atoi(getenv("LLAMA_MOE_CACHE_PROF")) : 0;
         const int64_t t_prof = prof > 0 ? ggml_time_us() : 0;
         if (p.fused) {
-            hp.fused_begin(hp.fused, &p.fused_layer, p.fused_x, host_ids, p.n_ids, (float *) (hp.base + hp.off_result));
+            hp.fused_begin(hp.fused, &p.fused_layer, p.fused_x, host_ids, p.n_ids/p.fused_tokens, p.fused_tokens, (float *) (hp.base + hp.off_result));
         }
         const auto status = ggml_backend_graph_compute(hp.backend.get(), p.fused ? hp.fused_graph : p.graph);
         if (prof > 0) {
@@ -2980,14 +2994,14 @@ struct llama_moe_cache::impl {
     }
 
     // the devices that cache host experts, if their compute buffer has no size limit
-    // with a limit, all chunks are reallocated when one grows, and some backends give all buffers the same address, so borrow_prepare would not see that the banks are lost
+    // with a limit, all chunks are reallocated when one grows, borrow_prepare sees that by the uid of the buffers. LLAMA_MOE_CACHE_BORROW allows it.
     std::vector<ggml_backend_t> borrow_backends() const {
         std::vector<ggml_backend_t> res;
         for (size_t id = 0; id < devices.size(); ++id) {
             if (std::none_of(groups.begin(), groups.end(), [&](const group & g) { return g.id == (int32_t) id && g.host && g.n_slots > 0; })) {
                 continue;
             }
-            if (ggml_backend_buft_get_max_size(devices[id].buft) != SIZE_MAX) {
+            if (ggml_backend_buft_get_max_size(devices[id].buft) != SIZE_MAX && borrow_limited == 0) {
                 LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: it has a size limit\n", __func__, ggml_backend_buft_name(devices[id].buft));
                 continue;
             }
@@ -3034,6 +3048,10 @@ struct llama_moe_cache::impl {
     // as many layers move as keep the share of cached experts of both groups about the same
     // plan_only: only the size of the experts that would move is set
     void borrow_create(int32_t id, size_t size, bool plan_only) {
+        // LLAMA_MOE_CACHE_BORROW=N,MIB limits the size: with buffers of limited size, each bank must fit in one of the buffers that the large ubatches need
+        if (const char * env = borrow_limited > 0 ? strchr(getenv("LLAMA_MOE_CACHE_BORROW"), ',') : nullptr) {
+            size = std::min(size, (size_t) std::max(0, atoi(env + 1))*1024*1024);
+        }
         const char * name = ggml_backend_buft_name(devices[id].buft);
         // layers that share their experts (inkling2_loop, metis16) cannot be split
         auto shared = [&](const group & g) {
@@ -3222,7 +3240,11 @@ struct llama_moe_cache::impl {
             // copy() uploads the misses to the banks of this graph
             g.banks       = db.banks;
             g.scale_banks = db.scale_banks;
-            if (first->buffer == b.buf && first->data == b.data && ggml_backend_buffer_get_size(first->buffer) == b.buf_size) {
+            uint64_t uid = 0;
+            for (const ggml_tensor * bank : db.banks) {
+                uid = uid*1000003 + ggml_backend_buffer_get_uid(bank->buffer);
+            }
+            if (first->buffer == b.buf && first->data == b.data && ggml_backend_buffer_get_size(first->buffer) == b.buf_size && uid == b.uid) {
                 continue;
             }
             // no large graph ran since the last small one, yet the banks moved or the buffer was reallocated
@@ -3250,6 +3272,7 @@ struct llama_moe_cache::impl {
             b.buf      = first->buffer;
             b.data     = first->data;
             b.buf_size = ggml_backend_buffer_get_size(first->buffer);
+            b.uid      = uid;
             devices[id].n_fill++;
 
             const size_t offset = (const char *) first->data - (const char *) ggml_backend_buffer_get_base(first->buffer);
@@ -3677,7 +3700,7 @@ uint32_t llama_moe_cache::borrow_n_tokens() const {
 }
 
 uint32_t llama_moe_cache::borrow_n_tokens(const llama_model & model, ggml_backend_dev_t dev) {
-    if (model.hparams.n_expert == 0 || ggml_backend_buft_get_max_size(ggml_backend_dev_buffer_type(dev)) != SIZE_MAX) {
+    if (model.hparams.n_expert == 0 || (ggml_backend_buft_get_max_size(ggml_backend_dev_buffer_type(dev)) != SIZE_MAX && impl::borrow_env() == 0)) {
         return 0;
     }
     uint32_t n_tokens = (uint32_t) impl::max_batch;

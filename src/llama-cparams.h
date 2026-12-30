@@ -80,6 +80,7 @@ struct llama_cparams {
     void * cb_eval_user_data;
 
     llama_context * ctx_other;
+    llama_context * ctx_embd; // context of the model whose embedding and output matrix this one uses, or nullptr
 
     // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
     llama_context * ctx_state_src;

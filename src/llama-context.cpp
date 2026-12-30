@@ -254,6 +254,15 @@ llama_context::llama_context(
     // kept for every architecture, cparams.ctx_other only for the ones that read the parent's state
     ctx_parent = params.ctx_other;
 
+    // an MTP head without an embedding and an output matrix of its own (see LLAMA_MTP_SHARE_EMBD)
+    cparams.ctx_embd = nullptr;
+    if (model.arch == LLM_ARCH_NEMOCHONK && (model.tok_embd == nullptr || model.output == nullptr)) {
+        if (params.ctx_other == nullptr) {
+            throw std::runtime_error(model.arch_name() + " MTP head requires ctx_other to be set (this warning is normal during memory fitting)");
+        }
+        cparams.ctx_embd = params.ctx_other;
+    }
+
     // TODO: more generic
     if (model.arch == LLM_ARCH_GEMMA4_ASSISTANT) {
         if (params.ctx_other == nullptr) {

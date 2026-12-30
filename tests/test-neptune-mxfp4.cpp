@@ -106,7 +106,7 @@ static result run(int n_in, int n_out, int n_as, int n_used, int n_tok, int n_co
 }
 
 // the expert chain as one operation, against the same chain of ggml ops: the results must be identical
-static bool run_moe(int n_used, int n_threads, int n_nodes, double split, int seed) {
+static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double split, int seed) {
     const int n_in = 768, n_ff = 4096, n_as = 24;
     const float L = 3.0f;
     std::mt19937 rng(seed);
@@ -115,8 +115,8 @@ static bool run_moe(int n_used, int n_threads, int n_nodes, double split, int se
     ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*32 + 2*ggml_graph_overhead(), nullptr, true });
     ggml_tensor * up   = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP4, n_in, n_ff, n_as);
     ggml_tensor * down = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP4, n_ff, n_in, n_as);
-    ggml_tensor * x    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, 1, 1);
-    ggml_tensor * ids  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, 1);
+    ggml_tensor * x    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, 1, n_tokens);
+    ggml_tensor * ids  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tokens);
     ggml_tensor * h    = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, ggml_mul_mat_id(ctx, up, x, ids), 1.0f/L)), L);
     ggml_tensor * out  = ggml_mul_mat_id(ctx, down, ggml_sqr(ctx, ggml_relu(ctx, h)), ids);
     ggml_cgraph * gf   = ggml_new_graph(ctx);
@@ -138,7 +138,7 @@ static bool run_moe(int n_used, int n_threads, int n_nodes, double split, int se
         }
         ggml_backend_tensor_set(ws[k], w[k].data(), 0, w[k].size());
     }
-    std::vector<float> xd(n_in);
+    std::vector<float> xd(n_in*n_tokens);
     std::normal_distribution<float> nd;
     for (auto & v : xd) { v = nd(rng); }
     ggml_backend_tensor_set(x, xd.data(), 0, ggml_nbytes(x));
@@ -169,15 +169,15 @@ static bool run_moe(int n_used, int n_threads, int n_nodes, double split, int se
     bool ok = true;
     int n_diff = 0;
     for (int t = 0; t < 20; t++) { // several calls with the same state
-        std::vector<int32_t> id(n_used);
-        for (int i = 0; i < n_used; i++) { id[i] = (t + i*5) % n_as; if ((t + i) % 4 == 3) { id[i] = -1; } }
+        std::vector<int32_t> id(n_used*n_tokens); // the tokens share some experts
+        for (int i = 0; i < n_used*n_tokens; i++) { id[i] = (t + (i % n_used)*5 + (i/n_used)*(t % 3)) % n_as; if ((t + i) % 4 == 3) { id[i] = -1; } }
         ggml_backend_tensor_set(ids, id.data(), 0, ggml_nbytes(ids));
         ggml_backend_graph_compute(cpu, gf);
         std::vector<float> ref(ggml_nelements(out)), res(ref.size(), -7.0f);
         ggml_backend_tensor_get(out, ref.data(), 0, ggml_nbytes(out));
-        ggml_neptune_moe_begin(m, &l, xd.data(), id.data(), n_used, res.data());
+        ggml_neptune_moe_begin(m, &l, xd.data(), id.data(), n_used, n_tokens, res.data());
         ggml_backend_graph_compute(cpu, g1);
-        for (int i = 0; i < n_used; i++) {
+        for (int i = 0; i < n_used*n_tokens; i++) {
             for (int j = 0; j < n_in; j++) {
                 const float want = id[i] < 0 ? -7.0f : ref[i*n_in + j]; // rows of other experts are not touched
                 n_diff += memcmp(&res[i*n_in + j], &want, 4) != 0;
@@ -185,7 +185,7 @@ static bool run_moe(int n_used, int n_threads, int n_nodes, double split, int se
         }
     }
     ok = n_diff == 0;
-    printf("one operation: %2d experts, %2d threads, %d nodes, split %.2f: %d of %d values differ: %s\n", n_used, n_threads, n_nodes, split, n_diff, 20*n_used*n_in, ok ? "OK" : "FAIL");
+    printf("one operation: %2d experts, %d tokens, %2d threads, %d nodes, split %.2f: %d of %d values differ: %s\n", n_used, n_tokens, n_threads, n_nodes, split, n_diff, 20*n_used*n_tokens*n_in, ok ? "OK" : "FAIL");
     ggml_neptune_moe_free(m);
     ggml_backend_buffer_free(buf);
     ggml_free(ctx);
@@ -215,12 +215,14 @@ int main() {
             }
         }
     }
-    for (int n_threads : { 1, 2, 5, 16 }) {
-        for (int n_used : { 1, 4, 10 }) {
-            n_fail += !run_moe(n_used, n_threads, 1, 1.0, ++n);
-            n_fail += !run_moe(n_used, n_threads, 2, 0.42, ++n);
-            n_fail += !run_moe(n_used, n_threads, 2, 1.0, ++n); // nothing on the second node
-            n_fail += !run_moe(n_used, n_threads, 3, 0.3, ++n);
+    for (int n_tokens : { 1, 2, 3, 4 }) {
+        for (int n_threads : { 1, 2, 5, 16 }) {
+            for (int n_used : { 1, 4, 10 }) {
+                n_fail += !run_moe(n_used, n_tokens, n_threads, 1, 1.0, ++n);
+                n_fail += !run_moe(n_used, n_tokens, n_threads, 2, 0.42, ++n);
+                n_fail += !run_moe(n_used, n_tokens, n_threads, 2, 1.0, ++n); // nothing on the second node
+                n_fail += !run_moe(n_used, n_tokens, n_threads, 3, 0.3, ++n);
+            }
         }
     }
     printf("%d of %d failed\n", n_fail, n);

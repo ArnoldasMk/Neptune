@@ -86,9 +86,13 @@ void llama_model_nemochonk::load_arch_tensors(llama_model_loader & ml) {
 
     const int64_t n_stream = hparams.dsv4_hc_mult;
 
-    tok_embd     = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,   "weight"), {n_embd, n_vocab}, 0);
-    output       = create_tensor(tn(LLM_TENSOR_OUTPUT,       "weight"), {n_embd, n_vocab}, 0);
     const auto nf = nextn_flags(ml);
+    // LLAMA_MTP_SHARE_EMBD=1: a file with the MTP head alone uses the embedding and the output matrix of the target model, which must be
+    // the same as its own. They are the largest part of the file.
+    const char * env_share = getenv("LLAMA_MTP_SHARE_EMBD");
+    const int embd_flags = nf.trunk && env_share != nullptr && atoi(env_share) != 0 ? TENSOR_SKIP | TENSOR_NOT_REQUIRED : 0;
+    tok_embd     = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,   "weight"), {n_embd, n_vocab}, embd_flags);
+    output       = create_tensor(tn(LLM_TENSOR_OUTPUT,       "weight"), {n_embd, n_vocab}, embd_flags);
     if (nf.trunk && !ml.load_mtp) {
         throw std::runtime_error("load the NemoChonk MTP head as a draft model");
     }
@@ -230,7 +234,13 @@ llama_model_nemochonk::graph::graph(const llm_graph_params & params) :
     }
     cb(x, "result_norm", -1);
     res->t_embd = x;
-    res->t_logits = build_lora_mm(model.output, x);
+    ggml_tensor * output = model.output;
+    if (output == nullptr) {
+        GGML_ASSERT(cparams.ctx_embd != nullptr && "the MTP head needs the output matrix of its target model");
+        output = llama_get_model(cparams.ctx_embd)->output;
+        GGML_ASSERT(output != nullptr && output->ne[0] == n_embd && output->ne[1] == (int64_t) model.vocab.n_tokens());
+    }
+    res->t_logits = build_lora_mm(output, x);
     cb(res->t_logits, "result_output", -1);
 }
 
@@ -309,7 +319,13 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
     ggml_set_input(input->tokens);
     ggml_set_input(input->embd);
     input->h = build_inp_embd_state(input.get(), n_embd);
-    auto * e = ubatch.token ? ggml_get_rows(ctx0, model.tok_embd, input->tokens) : input->embd;
+    ggml_tensor * tok_embd = model.tok_embd;
+    if (tok_embd == nullptr) {
+        GGML_ASSERT(cparams.ctx_embd != nullptr && "the MTP head needs the embedding of its target model");
+        tok_embd = llama_get_model(cparams.ctx_embd)->tok_embd;
+        GGML_ASSERT(tok_embd != nullptr && tok_embd->ne[0] == n_embd);
+    }
+    auto * e = ubatch.token ? ggml_get_rows(ctx0, tok_embd, input->tokens) : input->embd;
     auto * h = input->h;
     res->add_input(std::move(input));
 

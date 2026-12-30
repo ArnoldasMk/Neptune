@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -239,15 +240,22 @@ ggml_backend_buffer_t ggml_backend_buffer_init(
         struct ggml_backend_buffer_i      iface,
                void *                     context,
                size_t                     size) {
+    static std::atomic<uint64_t> next_uid { 1 };
     ggml_backend_buffer_t buffer = new ggml_backend_buffer {
         /* .interface = */ iface,
         /* .buft      = */ buft,
         /* .context   = */ context,
         /* .size      = */ size,
-        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY
+        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY,
+        /* .uid       = */ next_uid.fetch_add(1)
     };
 
     return buffer;
+}
+
+uint64_t ggml_backend_buffer_get_uid(ggml_backend_buffer_t buffer) {
+    GGML_ASSERT(buffer);
+    return buffer->uid;
 }
 
 const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
