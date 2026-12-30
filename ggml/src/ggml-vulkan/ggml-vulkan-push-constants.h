@@ -1477,6 +1477,13 @@ struct vk_op_gdp_step_push_constants {
     float    scale;
 };
 
+struct vk_op_cell_mask_push_constants {
+    uint64_t first;
+    uint64_t dst;
+    uint32_t n_kv;
+    int32_t  t0;
+};
+
 struct vk_op_hc_read_push_constants {
     uint64_t streams;
     uint64_t weights;

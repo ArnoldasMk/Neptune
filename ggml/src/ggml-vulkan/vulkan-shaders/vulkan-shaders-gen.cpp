@@ -942,6 +942,7 @@ void process_shaders() {
     string_to_spv("cache_fill_v4",  "cache_fill.comp",   {{"UNIT", "uvec4"}, {"UNIT_SIZE", "16"}});
     string_to_spv("cache_fill_u32", "cache_fill.comp",   {{"UNIT", "uint"},  {"UNIT_SIZE", "4"}});
     string_to_spv("gdp_step",       "gdp_step.comp",     {});
+    string_to_spv("cell_mask",      "cell_mask.comp",    {});
     string_to_spv("hc_read",        "hc_read.comp",      {});
     string_to_spv("hc_write",       "hc_write.comp",     {});
     string_to_spv("host_call",      "host_call.comp",    {});

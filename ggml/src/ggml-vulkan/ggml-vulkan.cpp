@@ -4967,6 +4967,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_v4,  "cache_fill_v4",  cache_fill_v4_len,  cache_fill_v4_data,  "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_u32, "cache_fill_u32", cache_fill_u32_len, cache_fill_u32_data, "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_host_call,      "host_call",      host_call_len,      host_call_data,      "main", 1, sizeof(vk_op_host_call_push_constants),    {1, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_cell_mask, "cell_mask", cell_mask_len, cell_mask_data, "main", 1, sizeof(vk_op_cell_mask_push_constants), {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_hc_write, "hc_write", hc_write_len, hc_write_data, "main", 1, sizeof(vk_op_hc_write_push_constants), {1, 1, 1}, {}, 1);
         if (device->subgroup_arithmetic && device->subgroup_require_full_support) {
             ggml_vk_create_pipeline(device, device->pipeline_hc_read, "hc_read", hc_read_len, hc_read_data, "main", 1, sizeof(vk_op_hc_read_push_constants), {1, 1, 1}, {12}, 1, true, true); // 12*256 = 3072 columns

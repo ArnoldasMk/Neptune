@@ -601,6 +601,21 @@ static void ggml_vk_gdp_step(ggml_backend_vk_context * ctx, vk_context & subctx,
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_gdp_step, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H, 1, 1 });
 }
 
+// ggml_internal_cell_mask: src first [n_kv]
+static bool ggml_vk_cell_mask_supported(const vk_device & device, const ggml_tensor * op) {
+    const ggml_tensor * first = op->src[0];
+    return device->pipeline_cell_mask != nullptr && op->type == GGML_TYPE_F16 && ggml_is_contiguous(op) && op->ne[0] % 2 == 0 && op->ne[1] <= 65535 && op->ne[0] <= 2*256*65535ll &&
+        op->ne[2] == 1 && op->ne[3] == 1 && first != nullptr && first->type == GGML_TYPE_I32 && ggml_is_contiguous(first) && ggml_nelements(first) == op->ne[0];
+}
+
+static void ggml_vk_cell_mask(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const vk_op_cell_mask_push_constants pc = {
+        ggml_vk_tensor_bda(ctx, dst->src[0]), ggml_vk_tensor_bda(ctx, dst), (uint32_t) dst->ne[0], dst->op_params[GGML_INTERNAL_OP_PARAMS],
+    };
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_cell_mask, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_cell_mask, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { CEIL_DIV(pc.n_kv, 512), (uint32_t) dst->ne[1], 1 });
+}
+
 // ggml_internal_hc_read: src streams [3, n_embd*n_tokens], weights [3], norm [n_embd]
 static bool ggml_vk_hc_read_supported(const vk_device & device, const ggml_tensor * op) {
     const int64_t n_embd = op->ne[0];
@@ -821,6 +836,7 @@ static const ggml_vk_internal_op ggml_vk_internal_ops[] = {
     { "ggml_internal_cache_book",   ggml_vk_cache_book_supported,   ggml_vk_cache_book   },
     { "ggml_internal_cache_fill",   ggml_vk_cache_fill_supported,   ggml_vk_cache_fill   },
     { "ggml_internal_gdp_step",     ggml_vk_gdp_step_supported,     ggml_vk_gdp_step     },
+    { "ggml_internal_cell_mask",    ggml_vk_cell_mask_supported,    ggml_vk_cell_mask    },
     { "ggml_internal_hc_read",      ggml_vk_hc_read_supported,      ggml_vk_hc_read      },
     { "ggml_internal_hc_write",     ggml_vk_hc_write_supported,     ggml_vk_hc_write     },
     { "ggml_internal_stream_acquire", ggml_vk_stream_acquire_supported, ggml_vk_stream_acquire },
