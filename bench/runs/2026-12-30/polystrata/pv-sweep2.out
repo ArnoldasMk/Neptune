@@ -1,0 +1,9 @@
+stage 64   batch 2048 t24 | fill 103.9 tok/s | prompt 109.0 127.7 135.7 | gen 22.87 23.05 22.67 | pauses 4  361 of 14336
+stage 512  batch 2048 t24 | fill 209.8 tok/s | prompt 208.6 175.1 175.5 | gen 22.61 22.32 21.79 | pauses 8  220 of 14336
+stage 1024 batch 2048 t24 | fill 219.5 tok/s | prompt 193.3 193.1 151.8 | gen 20.39 19.64 19.92 | pauses 14  60 of 14336
+stage 1500 batch 2048 t24 | fill 201.1 tok/s | prompt 149.4 163.0 151.8 | gen 19.20 18.84 18.84 | pauses 26  0 of 14336
+stage 1024 batch 2048 t24 chunk2048 | fill 227.4 tok/s | prompt 183.7 150.9 165.5 | gen 19.92 20.72 20.03 | pauses 35  50 of 14336
+stage 1024 batch 2048 t24 min1 | fill 200.9 tok/s | prompt 182.9 157.2 169.0 | gen 20.93 19.96 20.10 | pauses 41  60 of 14336
+default stage batch 2048 t24 | fill 103.8 tok/s | prompt 108.8 126.9 133.4 | gen 23.70 23.20 19.52 | pauses 41  361 of 14336
+stage 1024 batch 1024 t24 | fill 195.7 tok/s | prompt 190.5 161.8 162.0 | gen 21.53 20.76 21.51 | pauses 49  240 of 14336
+SWEPT

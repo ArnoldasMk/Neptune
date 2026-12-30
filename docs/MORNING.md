@@ -44,7 +44,9 @@ With `-c 32768` the KV cache takes 170 MiB instead of 680, everything else is th
 - **Slow first long prompt:** the compute buffer was freed and allocated again, sometimes in system memory. Fixed.
 - **MTP:** works, no checkpoint restores, but slower (measured in a short context): 1 draft token 22 to 26 tok/s, 2 tokens 22 to 30, no draft 29 to 30.
 - **BF16 tensors:** there are none, the other weights are Q8_0 and F32. Nothing to convert.
-- **PolyStrata** (newest, 30 December): slower, dropped. At 120K it reads 70 tok/s and writes 21.8, against about 250 and 28 for Neptune.
+- **PolyStrata**: the first test (70 tok/s prompts) was wrong. Its build had the GPU switched off for the experts of a prompt. With the int8 kernel
+  that the user wrote for the Vega it reads about 160 tok/s and writes about 22 at 120K. That beats stock llama.cpp (112 and 9.4), but not
+  Neptune (250 and 28). Section 7.
 - **Refilling the expert cache after a prompt:** no gain (28.5 with and without), not kept.
 
 ## 4. Incidents
@@ -142,3 +144,20 @@ for s in 0.42 0.46 0.50; do SPLIT=$s UB=2048 MIB=1634 SHARE=0.85 bench/drun.sh s
   LLAMA_MOE_CACHE_STREAM=256 LLAMA_NEMOCHONK_ATTN_CHUNK=512 > /dev/null; grep -E '^ +[0-9]+ gen' logs/split-$s.log | cut -c1-70; done   # -> 28.0 with 0.50
 SPLIT=0.50 bench/serve.sh                   # try a value; to keep it change 0.42 in bench/serve.sh
 ```
+
+## 7. PolyStrata with the changes for the Vega (30 December, evening)
+
+| 120K tokens in context | Prompt | Generation |
+|---|---|---|
+| Stock llama.cpp, best settings | 112 | 9.4 |
+| PolyStrata, first test (wrong build) | 70 | 21.8 |
+| PolyStrata with the user's kernels, stage 512 MB | 156 | 21.8 |
+| PolyStrata with the user's kernels, stage 1024 MB | 162 | 19.8 |
+| Neptune | 250 | 28 |
+
+- Newest PolyStrata (3a85be5f4) with 7 of the user's commits for gfx900. The one for several tokens at once (0c078c66d) is left out, it matters for MTP only.
+- Three things kept his int8 kernel off: my stubs, a default that takes the Vega build for an old NVIDIA card (`gemm_iq_i8_turing`), and a missing
+  function (`hip_i8_k128_grouped`), which crashed the engine.
+- The engine reaches 85 C more often than Neptune: 259 s of pauses while it read 120,000 tokens. Pauses are left out of the numbers.
+- PolyStrata was not tuned for NemoChonk on this PC. MTP was not tested with it.
+- Built with the ROCm of the system, not with the one on `/mnt/SamsungSSD`. Patch, scripts and logs: `bench/runs/2026-12-30/polystrata`.

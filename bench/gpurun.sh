@@ -6,6 +6,7 @@
 cd "$(dirname "$0")/.." || exit 1
 STOP=logs/GPU_STOP
 [ -e $STOP ] && { echo "GPU work is stopped, see $STOP"; exit 99; }
+ulimit -c 0   # no core dumps: a crashed engine holds 50 GB, the dump once took 60 GB of the disk
 tmo=$1; name=$2; shift 2
 log=logs/$name.log
 since=$(date '+%Y-%m-%d %H:%M:%S')

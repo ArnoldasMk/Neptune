@@ -4,4 +4,5 @@ Copies of the one-off scripts (`*.sh`), their short results (`*.out`) and the lo
 They are a record, not tools: many use old branches in `wt/` that may be gone. To repeat something use the scripts in `bench/`, see `docs/MORNING.md`.
 
 - `refill-dropped.patch`: refill of the expert cache after a prompt, no gain.
-- `polystrata/`: the test of PolyStrata, dropped. **Do not run it: it uses `/mnt/SamsungSSD`, a disk that is failing.** `build.sh` was never run from start to end.
+- `polystrata/`: the tests of PolyStrata. `vega-int8.patch`, `strata-vega.py` and `pv*` are the fair one, built with the ROCm of the system.
+  The other files are the first test with a broken build. **Do not run those: they use `/mnt/SamsungSSD`, a disk that is failing.** `build.sh` was never run from start to end.

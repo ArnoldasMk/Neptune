@@ -1,0 +1,764 @@
+diff --git a/engine/cmake/strata_poly.cmake b/engine/cmake/strata_poly.cmake
+index 3d8fdfee1..3717a3b8f 100644
+--- a/engine/cmake/strata_poly.cmake
++++ b/engine/cmake/strata_poly.cmake
+@@ -395,7 +395,7 @@ endif()
+ # Shared prepared-input GDN recurrence on the tensor cores (gdn_mma_tiles.cuh has the tiles it takes from llama.cpp's
+ # mma.cuh). Either engine may link this library; the Poly Qwen35 adapter is the one caller so far. Keep FP32/BF16
+ # hi+lo math separate from the MMQ targets' -use_fast_math compilation options.
+-if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND STRATA_ENABLE_CUDA)
++if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)
+   add_library(strata_gdn_mma STATIC src/kernels/cuda/gdn_mma.cu)
+   target_include_directories(strata_gdn_mma PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(strata_gdn_mma PRIVATE ${_strata_gpu_runtime_target})
+@@ -415,7 +415,7 @@ endif()
+ # A second engine beside `strata`.  It shares the quantized matvec kernels, the grouped prompt kernel, the quant
+ # layer and the GGUF reader.  On HIP it is the same CUDA-shaped code through the hip_compat headers (the wave32
+ # RDNA backend; gfx906's wave64 compat layer is not supported here).
+-if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
++if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP))
+   set(_strata_poly_upstream_lib strata_kernels)
+   if(STRATA_POLY_MINIMAL_UPSTREAM)
+     add_library(strata_poly_upstream_min STATIC EXCLUDE_FROM_ALL
+@@ -568,6 +568,8 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
+       set_source_files_properties(src/poly/mmq_hip_f16_wmma.cu PROPERTIES
+         COMPILE_OPTIONS "-ffast-math;-fno-finite-math-only")
+       target_compile_definitions(strata_poly_mmq PUBLIC STRATA_POLY_HIP_K128=1 STRATA_POLY_HIP_F16_WMMA=1)
++    endif()
++    if(STRATA_ENABLE_HIP OR STRATA_HIP_GFX906)
+       target_compile_definitions(strata_poly_mmq PRIVATE GGML_USE_HIP=1)   # fattn.cu: no kernel of either kind on HIP
+     else()
+       # fattn.cu with the arithmetic the llama.cpp build compiles it with (expf as __expf, approximate division,
+@@ -941,7 +943,7 @@ if(STRATA_BUILD_POLY AND STRATA_NATIVE_EXPERTS AND (STRATA_ENABLE_CUDA OR STRATA
+   target_include_directories(strata-poly PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_strata_gpu_include_directories})
+   # the driver's virtual memory calls: the attention caches grow with the conversation; on HIP they are HIP's
+   # memory management calls, which the HIP runtime itself provides (hip_compat/cuda.h)
+-  if(STRATA_ENABLE_HIP)
++  if(STRATA_ENABLE_HIP OR STRATA_HIP_GFX906)
+     set(_strata_poly_driver "")
+   else()
+     set(_strata_poly_driver CUDA::cuda_driver)
+diff --git a/engine/include/strata/artifact/gguf_reader.hpp b/engine/include/strata/artifact/gguf_reader.hpp
+index 53546bc65..9a30d3f22 100644
+--- a/engine/include/strata/artifact/gguf_reader.hpp
++++ b/engine/include/strata/artifact/gguf_reader.hpp
+@@ -48,10 +48,58 @@
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#if defined(__linux__)
++#include <cstdlib>
++#include <sys/syscall.h>
++#endif
+ #endif
+ 
+ namespace strata {
+ 
++#if defined(__linux__)
++// NUMA locality of a model file's map (Linux).  A process started under a bind/preferred memory policy (numactl
++// --membind=N) only places NEW pages by it: file pages that are already in the page cache stay on whatever node first
++// read them (one run measured 44 GiB of a model's cached pages on node 0 while the engine and the card are on node 2).
++// So, when the process has such a policy, the map is given the same policy with MPOL_MF_MOVE: the cached pages this
++// process alone maps move to the policy's nodes (pages other processes map too stay where they are), and later faults
++// follow it.  Placement only, never contents.  STRATA_NUMA_MOVE_MAPS=0 turns it off.  Prints the sampled node split
++// before and after when anything was off-node.
++inline void numa_follow_policy(const void* base, uint64_t size, const char* path) {
++    const char* env = std::getenv("STRATA_NUMA_MOVE_MAPS");
++    if (env && env[0] == '0') return;
++    constexpr int kBind = 2, kPreferred = 1, kMfMove = 1 << 1, kFNode = 1 << 0, kFAddr = 1 << 1;
++    int mode = 0;
++    unsigned long mask[16] = {0};
++    if (syscall(SYS_get_mempolicy, &mode, mask, 16UL * 8 * sizeof(unsigned long), nullptr, 0UL) != 0) return;
++    if (mode != kBind && mode != kPreferred) return;
++    const long pg = sysconf(_SC_PAGESIZE);
++    const uint64_t step = (uint64_t) pg * 256;   // sample every 256th page (resident ones only report a node)
++    auto split = [&](uint64_t& on, uint64_t& off) {
++        on = off = 0;
++        for (uint64_t o = 0; o < size; o += step) {
++            unsigned char inc = 0;
++            void* a = (void*) ((uintptr_t) base + o - ((uintptr_t) base + o) % (uintptr_t) pg);
++            if (mincore(a, (size_t) pg, &inc) != 0 || !(inc & 1)) continue;   // not cached: nothing to move
++            int node = -1;
++            if (syscall(SYS_get_mempolicy, &node, nullptr, 0UL, a, (unsigned long) (kFNode | kFAddr)) != 0 || node < 0) continue;
++            if (node < (int) (sizeof(mask) * 8) && (mask[node / (8 * sizeof(unsigned long))] >> (node % (8 * sizeof(unsigned long)))) & 1UL) ++on;
++            else ++off;
++        }
++    };
++    uint64_t on0 = 0, off0 = 0;
++    split(on0, off0);
++    if (off0 == 0) return;   // everything cached is already on the policy's nodes
++    const long r = syscall(SYS_mbind, base, (unsigned long) size, (unsigned long) mode, mask, 16UL * 8 * sizeof(unsigned long),
++                           (unsigned long) kMfMove);
++    uint64_t on1 = 0, off1 = 0;
++    split(on1, off1);
++    const char* name = std::strrchr(path, '/');
++    std::fprintf(stderr, "strata-poly: NUMA: %s: cached pages on the policy's nodes %.0f%% -> %.0f%% (sampled; mbind %s)\n",
++                 name ? name + 1 : path, on0 + off0 ? 100.0 * on0 / (on0 + off0) : 100.0,
++                 on1 + off1 ? 100.0 * on1 / (on1 + off1) : 100.0, r == 0 ? "ok" : "refused");
++}
++#endif
++
+ // ---- ggml type ids we care about. 42 = Q2_0, the PrismML ternary 2-bit encoding this engine targets.
+ inline const char* ggml_type_name(uint32_t t) {
+     switch (t) {
+@@ -483,6 +531,9 @@ private:
+ #endif
+         if (p == MAP_FAILED) throw std::runtime_error("mmap failed");
+         base_ = (const uint8_t*)p;
++#if defined(__linux__)
++        numa_follow_policy(base_, size_, path_.c_str());
++#endif
+ #endif
+         parse();
+     }
+diff --git a/engine/include/strata/kernels/iq_kernels.hpp b/engine/include/strata/kernels/iq_kernels.hpp
+index 4b8334813..da5cee593 100644
+--- a/engine/include/strata/kernels/iq_kernels.hpp
++++ b/engine/include/strata/kernels/iq_kernels.hpp
+@@ -201,6 +201,8 @@ bool native_expert_expdec_takes(const NativeExpertLayout& L, bool& gu, bool& dow
+ /// Volta prompt experts (STRATA_PF_WMMA): Y[rows of expert e] = X[rows] . W_e^T for a group of experts, W_e at
+ /// W + e * expert_bytes (n_out rows of K values of type ty, GGUF blocks), X FP16 (ldx), rows bounds[e]..bounds[e+1],
+ /// Y FP32 (ldy).  FP16 tensor cores, FP32 sums.  false: not launched (shape or type not covered).  CUDA only.
++/// gfx900 / gfx906: gemm_iq_f16_grouped has the SIMT tile (on unless STRATA_PF_F16SIMT=0) on the current card.
++bool gemm_iq_f16_grouped_simt();
+ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, int K, const void* X, int ldx,
+                          const int32_t* bounds, int n_experts, int max_rows, float* Y, int ldy, void* stream);
+ /// The same products on the int8 tensor cores, for matrices of any number of rows (src/kernels/cuda/i8_mma.cuh):
+diff --git a/engine/include/strata/platform/hip_compat/cuda.h b/engine/include/strata/platform/hip_compat/cuda.h
+new file mode 100644
+index 000000000..fee86a432
+--- /dev/null
++++ b/engine/include/strata/platform/hip_compat/cuda.h
+@@ -0,0 +1,2 @@
++#pragma once
++#include "strata/hip_compat/cuda.h"
+diff --git a/engine/include/strata/platform/hip_compat/neptune_alias.h b/engine/include/strata/platform/hip_compat/neptune_alias.h
+new file mode 100644
+index 000000000..fb590d001
+--- /dev/null
++++ b/engine/include/strata/platform/hip_compat/neptune_alias.h
+@@ -0,0 +1,12 @@
++#pragma once
++#include <format>
++#include "cuda_runtime.h"
++#define cudaDevAttrIntegrated hipDeviceAttributeIntegrated
++#define cudaMemset2DAsync hipMemset2DAsync
++#define cudaEventRecordExternal hipEventRecordExternal
++#define cudaEventRecordDefault hipEventRecordDefault
++#define cudaEventRecordWithFlags hipEventRecordWithFlags
++#define cudaDeviceGetPCIBusId hipDeviceGetPCIBusId
++#define cudaLimitStackSize hipLimitStackSize
++#define cudaDeviceGetLimit hipDeviceGetLimit
++#define cudaDeviceSetLimit hipDeviceSetLimit
+diff --git a/engine/include/strata/platform/hip_compat/strata_hip.h b/engine/include/strata/platform/hip_compat/strata_hip.h
+index ee9b22599..38b1a6dd3 100644
+--- a/engine/include/strata/platform/hip_compat/strata_hip.h
++++ b/engine/include/strata/platform/hip_compat/strata_hip.h
+@@ -251,16 +251,27 @@ static __device__ __forceinline__ unsigned int strata_dp4a(unsigned int a, unsig
+ // SIMD-in-a-word byte ops (CUDA semantics: __vsub4 wraps per byte, __vsubss4 saturates, __vcmp*4 give 0xff)
+ typedef int8_t strata_i8x4 __attribute__((ext_vector_type(4)));
+ typedef uint8_t strata_u8x4 __attribute__((ext_vector_type(4)));
++#if defined(STRATA_VBYTE_EMUL_OLD)
+ static __device__ __forceinline__ unsigned int strata_vsub4(unsigned int a, unsigned int b) {
+     const strata_u8x4 va = __builtin_bit_cast(strata_u8x4, a);
+     const strata_u8x4 vb = __builtin_bit_cast(strata_u8x4, b);
+     return __builtin_bit_cast(unsigned int, (strata_u8x4) (va - vb));
+ }
++#else
++// gfx9 has no byte-SIMD instructions; the element-wise forms above (kept under STRATA_VBYTE_EMUL_OLD) unpack, operate
++// and repack each byte.  These are the same functions in SWAR form, no carry or borrow across bytes: checked against a
++// byte-by-byte reference on every byte pair in every byte position and 20M random words (0 mismatches).  The i-quant
++// sign application (__vcmpne4 then __vsub4) of 8 grid words: 243 -> under 60 VALU instructions on gfx900.
++static __device__ __forceinline__ unsigned int strata_vsub4(unsigned int a, unsigned int b) {
++    return ((a | 0x80808080u) - (b & 0x7F7F7F7Fu)) ^ ((a ^ ~b) & 0x80808080u);
++}
++#endif
+ static __device__ __forceinline__ int strata_vsubss4(int a, int b) {
+     const strata_i8x4 va = __builtin_bit_cast(strata_i8x4, a);
+     const strata_i8x4 vb = __builtin_bit_cast(strata_i8x4, b);
+     return __builtin_bit_cast(int, (strata_i8x4) __builtin_elementwise_sub_sat(va, vb));
+ }
++#if defined(STRATA_VBYTE_EMUL_OLD)
+ static __device__ __forceinline__ unsigned int strata_vcmpeq4(unsigned int a, unsigned int b) {
+     const strata_u8x4 va = __builtin_bit_cast(strata_u8x4, a);
+     const strata_u8x4 vb = __builtin_bit_cast(strata_u8x4, b);
+@@ -272,6 +283,18 @@ static __device__ __forceinline__ unsigned int strata_vcmpeq4(unsigned int a, un
+ static __device__ __forceinline__ unsigned int strata_vcmpne4(unsigned int a, unsigned int b) {
+     return ~strata_vcmpeq4(a, b);
+ }
++#else
++// 0xff in each byte where a and b differ: bit 7 of ((x & 0x7f..) + 0x7f..) | x is "byte of x is not 0" (no carry out
++// of a byte: at most 0x7f + 0x7f), then 0x80 -> 0xff per byte as (h << 1) - (h >> 7) (each byte's term stays in it).
++static __device__ __forceinline__ unsigned int strata_vcmpne4(unsigned int a, unsigned int b) {
++    const unsigned int x = a ^ b;
++    const unsigned int h = (((x & 0x7F7F7F7Fu) + 0x7F7F7F7Fu) | x) & 0x80808080u;
++    return (h << 1) - (h >> 7);
++}
++static __device__ __forceinline__ unsigned int strata_vcmpeq4(unsigned int a, unsigned int b) {
++    return ~strata_vcmpne4(a, b);
++}
++#endif
+ #define __vsub4(a, b) ((int) strata_vsub4((unsigned int) (a), (unsigned int) (b)))
+ #define __vsubss4(a, b) strata_vsubss4((int) (a), (int) (b))
+ #define __vcmpeq4(a, b) strata_vcmpeq4((unsigned int) (a), (unsigned int) (b))
+diff --git a/engine/src/kernels/cuda/i8_mma.cu b/engine/src/kernels/cuda/i8_mma.cu
+index ba259ea08..c6ecf5bb3 100644
+--- a/engine/src/kernels/cuda/i8_mma.cu
++++ b/engine/src/kernels/cuda/i8_mma.cu
+@@ -2,9 +2,11 @@
+ // include/strata/kernels/iq_kernels.hpp; the kernel is i8_mma.cuh).  A file of their own so that a change to them
+ // builds without iq_kernels.cu.  The weight sub-blocks are decoded by i8_expert.cuh, which this file includes as
+ // iq_kernels.cu does, in an anonymous namespace (only what i8_mma.cuh instantiates of it is compiled here).
+-// HIP: RDNA3 and RDNA4 (i8_mma.cuh's i8m_wmma); a gfx906 build (wave64) compiles this file empty and takes
+-// iq_kernels.cu's stubs.
+-#if !defined(STRATA_HIP_GFX906)
++// HIP: RDNA3 and RDNA4 (i8_mma.cuh's i8m_wmma), RDNA2 (dot4).  gfx900/gfx906 compat build (wave64): the dot4 body,
++// each 32-lane half of a wavefront one of its warps (the compat layer's shuffles, ballot and __syncwarp work within a
++// half), its dot products the compat __dp4a (gfx906: v_dot4_i32_i8; gfx900: the SDWA sequence).  Opt-in on gfx9 with
++// STRATA_PF_I8MMA=1 (i8m_card()).
++#if 1
+ #include "strata/kernels/iq_kernels.hpp"
+ #include "strata/kernels/dp4a.hpp"
+ #if defined(__HIPCC__)
+diff --git a/engine/src/kernels/cuda/i8_mma.cuh b/engine/src/kernels/cuda/i8_mma.cuh
+index 135a738aa..68c00eb65 100644
+--- a/engine/src/kernels/cuda/i8_mma.cuh
++++ b/engine/src/kernels/cuda/i8_mma.cuh
+@@ -201,6 +201,9 @@ __device__ __forceinline__ void i8m_cp_wait() {
+ // gfx1010 (RDNA1) has no dot instructions: its __dp4a is the SDWA sequence (hip_compat/intrinsics.hpp, change 1 of
+ // STRATA_AMD_COMMUNITY_TUNING), and the host takes this body for it while that switch is on (i8m_card())
+ #define I8M_DOT4 1
++#elif defined(__HIPCC__) && defined(STRATA_HIP_GFX906) && (defined(__gfx900__) || defined(__gfx906__))
++// gfx900 / gfx906 (wave64 through the compat layer's 32-lane warps): the same dot4 body (STRATA_PF_I8MMA=1)
++#define I8M_DOT4 1
+ #else
+ #define I8M_DOT4 0
+ #endif
+@@ -1369,6 +1372,14 @@ I8mCard i8m_card() {
+         if (cudaGetDeviceProperties(&p, dev) == cudaSuccess) {
+             c.arch = gfx_arch_is_gfx12_wmma(p.gcnArchName) ? 1200 : gfx_arch_is_gfx11_wmma(p.gcnArchName) ? 1100
+                    : gfx_arch_is_rdna2(p.gcnArchName) || i8m_gfx1010(p.gcnArchName) ? 1030 : 0;
++#if defined(STRATA_HIP_GFX906)
++            // gfx900 / gfx906: the dot4 body, opt-in (STRATA_PF_I8MMA=1): its activations are int8 a 32 values, as on
++            // every other card with the kernel, where the default gfx9 path multiplies FP16 activations
++            if (!c.arch && (gfx_arch_is(p.gcnArchName, "gfx900") || gfx_arch_is(p.gcnArchName, "gfx906"))) {
++                const char* v = std::getenv("STRATA_PF_I8MMA");
++                if (v != nullptr && v[0] == '1') c.arch = 1030;
++            }
++#endif
+             c.shared = (size_t) p.sharedMemPerBlock;
+             c.shared_sm = (size_t) p.maxSharedMemoryPerMultiProcessor;
+         }
+diff --git a/engine/src/kernels/cuda/iq_kernels.cu b/engine/src/kernels/cuda/iq_kernels.cu
+index c4e835aaf..7229d5e02 100644
+--- a/engine/src/kernels/cuda/iq_kernels.cu
++++ b/engine/src/kernels/cuda/iq_kernels.cu
+@@ -173,6 +173,22 @@ __device__ __forceinline__ float vec_dot_iq2_xs_q8_1(const void* __restrict__ vb
+     return d * sumi;
+ }
+ 
++// IQ3_S sign masks: 0xff in byte k where bit k (LO: bits 0-3, HI: bits 4-7) of the sign byte is set - what
++// __vcmpne4(<the bits spread to the bytes>, 0) gives (equal for all 256 sign bytes).  CUDA keeps __vcmpne4 (one
++// instruction there); the gfx906 compat build spreads the nibble with one 24-bit multiply, 0x01 -> 0xff per byte as
++// (b << 8) - b: about a third of the VALU instructions of the emulated compare on gfx900.
++#if defined(STRATA_HIP_GFX906)
++__device__ __forceinline__ int strata_iq3s_mask(uint32_t nib) {
++    const uint32_t b = ((nib & 0x0Fu) * 0x00204081u) & 0x01010101u;
++    return (int) ((b << 8) - b);
++}
++#define STRATA_IQ3S_SIGNS_LO(sb) strata_iq3s_mask((uint32_t) (sb))
++#define STRATA_IQ3S_SIGNS_HI(sb) strata_iq3s_mask((uint32_t) (sb) >> 4)
++#else
++#define STRATA_IQ3S_SIGNS_LO(sb) __vcmpne4((((sb) & 0x03) << 7) | (((sb) & 0x0C) << 21), 0x00000000)
++#define STRATA_IQ3S_SIGNS_HI(sb) __vcmpne4((((sb) & 0x30) << 3) | (((sb) & 0xC0) << 17), 0x00000000)
++#endif
++
+ __device__ __forceinline__ float vec_dot_iq2_s_q8_1(const void* __restrict__ vbq, const block_q8_1* __restrict__ bq8_1,
+                                                     const int& kbx, const int& iqs) {
+     const block_iq2_s* bq2 = (const block_iq2_s*) vbq + kbx;
+@@ -187,8 +203,8 @@ __device__ __forceinline__ float vec_dot_iq2_s_q8_1(const void* __restrict__ vbq
+ #pragma unroll
+     for (int l0 = 0; l0 < 8; l0 += 2) {
+         const int* grid_pos = (const int*) (iq2s_grid + (qs[l0 / 2] | ((qh << (8 - l0)) & 0x300)));
+-        const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-        const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++        const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++        const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+         const int grid_l = __vsub4(grid_pos[0] ^ signs0, signs0);
+         const int grid_h = __vsub4(grid_pos[1] ^ signs1, signs1);
+         const int u0 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 0);
+@@ -245,8 +261,8 @@ __device__ __forceinline__ float vec_dot_iq3_s_q8_1(const void* __restrict__ vbq
+     for (int l0 = 0; l0 < 8; l0 += 2) {
+         const int2 grid_pos = make_int2(iq3s_grid[qs[l0 + 0] | ((qh << (8 - l0)) & 0x100)],
+                                         iq3s_grid[qs[l0 + 1] | ((qh << (7 - l0)) & 0x100)]);
+-        const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-        const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++        const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++        const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+         const int grid_l = __vsub4(grid_pos.x ^ signs0, signs0);
+         const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
+         const int u0 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 0);
+@@ -1145,8 +1161,8 @@ template<> struct Split<22> : SplitLs2 {   // IQ2_S
+ #pragma unroll
+         for (int l0 = 0; l0 < 8; l0 += 2) {
+             const int* grid_pos = (const int*) (grid_lut + (qs[l0 / 2] | ((qh << (8 - l0)) & 0x300)));
+-            const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-            const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++            const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++            const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+             r.g[l0 + 0] = __vsub4(grid_pos[0] ^ signs0, signs0);
+             r.g[l0 + 1] = __vsub4(grid_pos[1] ^ signs1, signs1);
+         }
+@@ -1228,8 +1244,8 @@ template<> struct Split<21> {   // IQ3_S
+                 r.g[l0 + 0] = (int) (((uint32_t) grid_pos.x ^ ml) + (ml & 0x01010101u));
+                 r.g[l0 + 1] = (int) (((uint32_t) grid_pos.y ^ mh) + (mh & 0x01010101u));
+             } else {
+-                const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-                const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++                const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++                const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+                 r.g[l0 + 0] = __vsub4(grid_pos.x ^ signs0, signs0);
+                 r.g[l0 + 1] = __vsub4(grid_pos.y ^ signs1, signs1);
+             }
+@@ -3996,8 +4012,8 @@ template<bool NT> struct S26Split<21, NT> {   // IQ3_S: Split<21>::load with the
+         for (int l0 = 0; l0 < 8; l0 += 2) {
+             const int2 grid_pos = make_int2(iq3s_grid[qs[l0 + 0] | ((qh << (8 - l0)) & 0x100)],
+                                             iq3s_grid[qs[l0 + 1] | ((qh << (7 - l0)) & 0x100)]);
+-            const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-            const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++            const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++            const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+             r.g[l0 + 0] = __vsub4(grid_pos.x ^ signs0, signs0);
+             r.g[l0 + 1] = __vsub4(grid_pos.y ^ signs1, signs1);
+         }
+@@ -4037,8 +4053,8 @@ struct S26IQ3S {   // Split<21>::load with the grid from `grid` (LT) or iq3s_gri
+         for (int l0 = 0; l0 < 8; l0 += 2) {
+             const int i0 = qs[l0 + 0] | ((qh << (8 - l0)) & 0x100), i1 = qs[l0 + 1] | ((qh << (7 - l0)) & 0x100);
+             const int2 grid_pos = LT ? make_int2(grid[i0], grid[i1]) : make_int2(iq3s_grid[i0], iq3s_grid[i1]);
+-            const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-            const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++            const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++            const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+             r.g[l0 + 0] = __vsub4(grid_pos.x ^ signs0, signs0);
+             r.g[l0 + 1] = __vsub4(grid_pos.y ^ signs1, signs1);
+         }
+@@ -6967,8 +6983,8 @@ template<int SG> struct DotG<22, SG> { __device__ static __forceinline__ float f
+             acc = ggml_cuda_dp4a(grid_pos[1] ^ m1, u1, acc);
+             acc -= ggml_cuda_dp4a(m1, u1, ggml_cuda_dp4a(m0, u0, 0));
+         } else {
+-            const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-            const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++            const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++            const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+             const int grid_l = __vsub4(grid_pos[0] ^ signs0, signs0);
+             const int grid_h = __vsub4(grid_pos[1] ^ signs1, signs1);
+             acc = ggml_cuda_dp4a(grid_l, u0, acc);
+@@ -7032,8 +7048,8 @@ template<int SG> struct DotG<21, SG> { __device__ static __forceinline__ float f
+             sumi = ggml_cuda_dp4a(grid_pos.y ^ m1, u1, sumi);
+             sumi -= ggml_cuda_dp4a(m1, u1, ggml_cuda_dp4a(m0, u0, 0));
+         } else {
+-            const int signs0 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x03) << 7) | ((signs_packed_8[l0 / 2] & 0x0C) << 21), 0x00000000);
+-            const int signs1 = __vcmpne4(((signs_packed_8[l0 / 2] & 0x30) << 3) | ((signs_packed_8[l0 / 2] & 0xC0) << 17), 0x00000000);
++            const int signs0 = STRATA_IQ3S_SIGNS_LO(signs_packed_8[l0 / 2]);
++            const int signs1 = STRATA_IQ3S_SIGNS_HI(signs_packed_8[l0 / 2]);
+             const int grid_l = __vsub4(grid_pos.x ^ signs0, signs0);
+             const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
+             sumi = ggml_cuda_dp4a(grid_l, u0, sumi);
+@@ -8693,6 +8709,109 @@ __global__ void __launch_bounds__(WG_THREADS) gemm_iq_f16_grouped_kernel(int ty,
+ #endif
+ }
+ 
++#if defined(STRATA_HIP_GFX906)
++// ---- gfx900 / gfx906 (no matrix cores): the grouped prompt product as SIMT code, the default path's numbers.
++// The default gfx9 path dequantizes each expert matrix whole to halves (iq_dequant_f16: dq_dispatch per 256 values) and
++// multiplies it with rocBLAS (FP16 x FP16, FP32 sums), a dequantize and a GEMM launch per expert.  Here a block takes
++// SG_BN = 64 weight rows of one expert and up to SG_MT x SG_BM = 64 of its token rows: each 256-value superblock is
++// dequantized ONCE into shared memory by the same dq_dispatch (the same halves), the activation halves (the same xq)
++// stream through a SG_BM x 256 tile, and each thread keeps a 2 x 4 output tile per m-tile in FP32, every product of
++// two halves exact in FP32 and summed in FP32 (in k order; rocBLAS's order depends on its kernel choice).  No
++// intermediate matrix in memory, one launch for all the experts of a call.  STRATA_PF_F16SIMT=0 keeps rocBLAS.
++constexpr int SG_BM = 32, SG_BN = 64, SG_MT = 2, SG_WK = 256, SG_XK = 128, SG_THREADS = 512;
++constexpr int SG_LD = SG_WK + 2;    // the weight tile's rows: 129 words, so 32 lanes on 32 consecutive rows hit 32 banks
++constexpr int SG_LX = SG_XK + 2;    // the activation chunk's rows, as floats
++// TY >= 0: one format's decoder (the kernel's registers are that decoder's, not dq_dispatch's switch over all of them:
++// 205 VGPRs and one wave a SIMD before); TY < 0: dq_dispatch for any other type.
++template<int TY>
++__device__ __forceinline__ void sg_dq(int ty, const void* row, int64_t ib, __half* out, int lane) {
++    if constexpr (TY < 0) dq_dispatch<__half>(ty, row, ib, out, lane);
++    else dq_dispatch<__half>(TY, row, ib, out, lane);
++}
++template<int TY>
++__global__ void __launch_bounds__(SG_THREADS) gemm_iq_f16_simt_kernel(int ty, const uint8_t* __restrict__ W, size_t expert_bytes,
++                                                                    size_t row_bytes, int K, const __half* __restrict__ X, int ldx,
++                                                                    const int32_t* __restrict__ bounds, int ch_per_e,
++                                                                    float* __restrict__ Y, int ldy) {
++    __shared__ __half sw[SG_BN * SG_LD];
++    __shared__ float sx[SG_BM * SG_LX];
++    const int e = blockIdx.y / ch_per_e, ch = blockIdx.y % ch_per_e;
++    const int c0 = bounds[e] + ch * SG_MT * SG_BM, r1 = bounds[e + 1];
++    if (c0 >= r1) return;
++    const int crow = min(SG_MT * SG_BM, r1 - c0);
++    const int nmt = (crow + SG_BM - 1) / SG_BM;
++    const int n0 = blockIdx.x * SG_BN;
++    const uint8_t* we = W + (size_t) e * expert_bytes;
++    const int tid = threadIdx.x, w32 = tid >> 5, l32 = tid & 31;
++    const int tn = tid & 31, tm = tid >> 5;                      // columns tn, tn + 32; rows tm, tm + 16 of an m-tile
++    float acc[SG_MT][2][2];
++#pragma unroll
++    for (int t = 0; t < SG_MT; ++t)
++#pragma unroll
++        for (int i = 0; i < 2; ++i) acc[t][i][0] = acc[t][i][1] = 0.f;
++    for (int k0 = 0; k0 < K; k0 += SG_WK) {
++        __syncthreads();                                         // the previous superblock is consumed
++        for (int r = w32; r < SG_BN; r += SG_THREADS / 32)
++            sg_dq<TY>(ty, we + (size_t) (n0 + r) * row_bytes, k0 / 256, sw + r * SG_LD, l32);
++        for (int t = 0; t < nmt; ++t) {
++            const int rows = min(SG_BM, crow - t * SG_BM);
++#pragma unroll 1
++            for (int kc = 0; kc < SG_WK; kc += SG_XK) {
++                __syncthreads();                                 // W is written / the previous chunk is consumed
++                // the chunk: SG_BM rows x 128 activations, read as half2, kept as floats (the same values)
++                for (int i = tid; i < SG_BM * (SG_XK / 2); i += SG_THREADS) {
++                    const int r = i / (SG_XK / 2), c = (i % (SG_XK / 2)) * 2;
++                    float2 v = make_float2(0.f, 0.f);
++                    if (r < rows) v = __half22float2(*reinterpret_cast<const __half2*>(X + (size_t) (c0 + t * SG_BM + r) * ldx + k0 + kc + c));
++                    *reinterpret_cast<float2*>(sx + r * SG_LX + c) = v;
++                }
++                __syncthreads();
++                const float* xa = sx + tm * SG_LX;
++                const float* xb = sx + (tm + 16) * SG_LX;
++                const __half* wa = sw + tn * SG_LD + kc;
++                const __half* wb = sw + (tn + 32) * SG_LD + kc;
++                // blocked sums: a chunk's 128 products in two fresh partials (even k, odd k), then added to the
++                // running sum.  One 2,048-product chain per output had 2.3x rocBLAS's error against an FP64
++                // reference (8.1e-7 vs 3.6e-7 RMS, relative); chunked even/odd partials have 1.5e-7.
++                float e00 = 0.f, o00 = 0.f, e01 = 0.f, o01 = 0.f, e10 = 0.f, o10 = 0.f, e11 = 0.f, o11 = 0.f;
++#pragma unroll 8
++                for (int k = 0; k < SG_XK; k += 2) {
++                    const float2 x0 = *reinterpret_cast<const float2*>(xa + k);
++                    const float2 x1 = *reinterpret_cast<const float2*>(xb + k);
++                    const float2 b0 = __half22float2(*reinterpret_cast<const __half2*>(wa + k));
++                    const float2 b1 = __half22float2(*reinterpret_cast<const __half2*>(wb + k));
++                    e00 = fmaf(x0.x, b0.x, e00); o00 = fmaf(x0.y, b0.y, o00);
++                    e01 = fmaf(x0.x, b1.x, e01); o01 = fmaf(x0.y, b1.y, o01);
++                    e10 = fmaf(x1.x, b0.x, e10); o10 = fmaf(x1.y, b0.y, o10);
++                    e11 = fmaf(x1.x, b1.x, e11); o11 = fmaf(x1.y, b1.y, o11);
++                }
++                acc[t][0][0] += e00 + o00; acc[t][0][1] += e01 + o01; acc[t][1][0] += e10 + o10; acc[t][1][1] += e11 + o11;
++            }
++        }
++    }
++#pragma unroll
++    for (int t = 0; t < SG_MT; ++t) {
++        if (t >= nmt) break;
++        const int rows = min(SG_BM, crow - t * SG_BM);
++#pragma unroll
++        for (int i = 0; i < 2; ++i) {
++            const int m = tm + 16 * i;
++            if (m >= rows) continue;
++            float* yr = Y + (size_t) (c0 + t * SG_BM + m) * ldy + n0 + tn;
++            yr[0] = acc[t][i][0];
++            yr[32] = acc[t][i][1];
++        }
++    }
++}
++bool f16_simt_on() {
++    // On by default (STRATA_PF_F16SIMT=0: rocBLAS).  Its sums were one 2,048-product chain an output at first: 2.3x
++    // rocBLAS's error against FP64, and teacher-forced TV 0.026 against a 0.016 BLAS-vs-BLAS floor.  With the blocked
++    // even/odd sums: 1.5e-7 RMS against rocBLAS's 3.6e-7, and TV 0.019 with 100% top-1 agreement (ROUND3.md).
++    static const bool on = [] { const char* v = std::getenv("STRATA_PF_F16SIMT"); return !(v && v[0] == '0'); }();
++    return on;
++}
++#endif
++
+ #if !defined(__HIPCC__)   // (CUDA only)
+ // ---- STRATA_PF_WMMA2=1 (opt-in): IQ2_S gate/up and IQ4_NL down, tiled like a Volta MoE kernel in the
+ // PR author's own unpublished llama.cpp patches.
+@@ -8933,6 +9052,23 @@ bool wg_card(size_t bytes) {
+ #endif
+ }  // namespace
+ 
++bool gemm_iq_f16_grouped_simt() {
++#if defined(STRATA_HIP_GFX906)
++    if (!f16_simt_on()) return false;
++    static int known[64];   // 0 unknown, 1 no, 2 yes: a device's properties read once
++    int dev = 0;
++    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
++    if (!known[dev]) {
++        cudaDeviceProp p;
++        known[dev] = cudaGetDeviceProperties(&p, dev) == cudaSuccess &&
++                     (gfx_arch_is(p.gcnArchName, "gfx900") || gfx_arch_is(p.gcnArchName, "gfx906")) ? 2 : 1;
++    }
++    return known[dev] == 2;
++#else
++    return false;
++#endif
++}
++
+ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out, int K, const void* X, int ldx,
+                          const int32_t* bounds, int n_experts, int max_rows, float* Y, int ldy, void* stream) {
+     if (n_out % WG_BN != 0 || n_experts <= 0 || max_rows <= 0 || ldy % 4 != 0) return false;
+@@ -8978,6 +9114,24 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out,
+     const dim3 grid((unsigned) (n_out / WG_BN), (unsigned) (n_experts * mt));
+     cudaStream_t s = (cudaStream_t) stream;
+     auto smem = [](int wk) { return (size_t) WG_BN * (wk + 8) * 2 + (size_t) WG_BM * (WG_XK + 8) * 2; };
++#if defined(STRATA_HIP_GFX906)
++    // gfx900 / gfx906: the SIMT grouped kernel above (any type dq_dispatch takes, K a whole number of 256s)
++    if (f16_simt_on() && n_out % SG_BN == 0 && K % SG_WK == 0 && ldx % 2 == 0 && dq_supported(ty)) {
++        const int ch = (max_rows + SG_MT * SG_BM - 1) / (SG_MT * SG_BM);
++        if ((long long) n_experts * ch > 65535) return false;
++        const dim3 sgrid((unsigned) (n_out / SG_BN), (unsigned) (n_experts * ch));
++        const size_t rb = iq_row_bytes(ty, K);
++        cudaStream_t ss = (cudaStream_t) stream;
++        switch (ty) {
++#define STRATA_SG(T) case T: gemm_iq_f16_simt_kernel<T><<<sgrid, SG_THREADS, 0, ss>>>(ty, (const uint8_t*) W, expert_bytes, rb, K, (const __half*) X, ldx, bounds, ch, Y, ldy); break;
++            STRATA_SG(16) STRATA_SG(17) STRATA_SG(18) STRATA_SG(21) STRATA_SG(22) STRATA_SG(29)
++            STRATA_SG(23) STRATA_SG(12) STRATA_SG(13) STRATA_SG(14) STRATA_SG(8)
++#undef STRATA_SG
++            default: gemm_iq_f16_simt_kernel<-1><<<sgrid, SG_THREADS, 0, ss>>>(ty, (const uint8_t*) W, expert_bytes, rb, K, (const __half*) X, ldx, bounds, ch, Y, ldy); break;
++        }
++        return cudaGetLastError() == cudaSuccess;
++    }
++#endif
+ #if defined(__HIPCC__)
+     // RDNA3/RDNA4 only, and a tile that fits the LDS of a block (64 KiB: the WK 256 tiles' 85,000 bytes do not); the
+     // dynamic LDS needs no attribute below 64 KiB
+@@ -9018,7 +9172,7 @@ bool gemm_iq_f16_grouped(int ty, const void* W, size_t expert_bytes, int n_out,
+ }
+ 
+ }  // namespace strata::kernels
+-#if defined(STRATA_HIP_GFX906)   // (i8_mma.cu is empty there; the other HIP builds have it on RDNA3 / RDNA4)
++#if 0   // gfx906 compat build: i8_mma.cu now has the dot4 body there too (formerly empty, with these stubs)
+ namespace strata::kernels {
+ bool gemm_iq_i8_takes(int, int) { return false; }
+ void gemm_iq_i8_turing(bool) {}
+diff --git a/engine/src/kernels/cuda/native_mmvq.cu b/engine/src/kernels/cuda/native_mmvq.cu
+index 99256eab7..b5079b549 100644
+--- a/engine/src/kernels/cuda/native_mmvq.cu
++++ b/engine/src/kernels/cuda/native_mmvq.cu
+@@ -47,6 +47,8 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstdlib>
++#include <mutex>
++#include <map>
+ #include <cstring>
+ #include <limits>
+ #include <stdexcept>
+@@ -2903,10 +2905,68 @@ __global__ void native_mmvq_wave_kernel(const typename F::Block* __restrict__ w,
+             if (lane == 0 && row0 + i < n_out) y[std::size_t(j) * n_out + row0 + i] = v;
+         }
+ }
++// Few long rows (Qwen4's hyper-connection injects: 260 rows of 8,192 values): one wavefront a row leaves the card
++// with a wavefront or so a CU, each walking its row's blocks one latency after another (RX Vega 56: about 20 GB/s).
++// Here a row gets a block of four wavefronts, each taking every fourth stride of the row's blocks, and the four
++// butterflied partials are added in a fixed order.  The same per-block products, another order of the float sums (not
++// the same bits).  STRATA_MMVQ_SPLIT=0: one wavefront a row.
++bool g_split_off = std::getenv("STRATA_MMVQ_SPLIT") && std::string(std::getenv("STRATA_MMVQ_SPLIT")) == "0";
++template<typename F, int NCOLS>
++__launch_bounds__(256)
++__global__ void native_mmvq_wave_split_kernel(const typename F::Block* __restrict__ w, const Q81Block* __restrict__ x,
++                                              float* __restrict__ y, int n_in, int n_out) {
++    constexpr int BPIW = 64 / F::T;
++    __shared__ float part[4][NCOLS];
++    const int lane = int(threadIdx.x) & 63, wv = int(threadIdx.x) >> 6, row = int(blockIdx.x);
++    const int blocks_per_row = n_in / F::DIV;
++    const int x_stride = n_in / Q8K;
++    const int kqs = F::kqs(lane);
++    float tmp[NCOLS] = {};
++    for (int kbx = lane / F::T + wv * BPIW; kbx < blocks_per_row; kbx += 4 * BPIW) {
++        const int kby = kbx * F::KBY;
++        const typename F::W wt = F::load(w + std::size_t(row) * blocks_per_row + kbx, kqs);
++#pragma unroll
++        for (int j = 0; j < NCOLS; ++j) tmp[j] += F::apply(wt, x + std::size_t(j) * x_stride + kby, kqs);
++    }
++#pragma unroll
++    for (int j = 0; j < NCOLS; ++j) {
++        float v = tmp[j];
++#pragma unroll
++        for (int off = 32; off > 0; off >>= 1) v += __shfl_xor(v, off, 64);
++        if (lane == 0) part[wv][j] = v;
++    }
++    __syncthreads();
++    if (int(threadIdx.x) < NCOLS) {
++        const int j = int(threadIdx.x);
++        y[std::size_t(j) * n_out + row] = (part[0][j] + part[1][j]) + (part[2][j] + part[3][j]);
++    }
++}
++// STRATA_MMVQ_SHAPES=1 (diagnostic): count the wave launches by format, shape and columns, printed at exit
++struct WaveShapes {
++    std::mutex mu;
++    std::map<std::string, long long> n;
++    ~WaveShapes() {
++        for (const auto& kv : n) std::fprintf(stderr, "mmvq-wave %s: %lld launches\n", kv.first.c_str(), kv.second);
++    }
++};
++inline void wave_shape_note(int div, int t, int n_in, int n_out, int ncols, bool split) {
++    static const bool on = std::getenv("STRATA_MMVQ_SHAPES") && std::getenv("STRATA_MMVQ_SHAPES")[0] == '1';
++    if (!on) return;
++    static WaveShapes ws;
++    char k[128];
++    std::snprintf(k, sizeof k, "div%d T%d n_in %d n_out %d cols %d%s", div, t, n_in, n_out, ncols, split ? " split" : "");
++    std::lock_guard<std::mutex> lk(ws.mu);
++    ++ws.n[k];
++}
+ template<typename F, int NCOLS>
+ void wave_launch_n(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, cudaStream_t s) {
+     const auto* w = static_cast<const typename F::Block*>(weights);
+     const auto* x = static_cast<const Q81Block*>(x_q8_1);
++    wave_shape_note(F::DIV, F::T, n_in, n_out, NCOLS, !g_split_off && n_out <= 1024 && n_in / F::DIV >= 8 * (64 / F::T));
++    if (!g_split_off && n_out <= 1024 && n_in / F::DIV >= 8 * (64 / F::T)) {
++        native_mmvq_wave_split_kernel<F, NCOLS><<<unsigned(n_out), 256, 0, s>>>(w, x, y, n_in, n_out);
++        return;
++    }
+     constexpr int R = 1;
+     const unsigned blocks = unsigned((std::size_t(n_out) + 4 * R - 1) / (4 * R));
+     native_mmvq_wave_kernel<F, NCOLS, R><<<blocks, 256, 0, s>>>(w, x, y, n_in, n_out);
+@@ -4715,8 +4775,16 @@ namespace {
+ // The formats a slots launch has a kernel for: 1 this file's, 2 iq_kernels.cu's, 0 none.
+ int slots_kind(int ggml_type) {
+ #if defined(STRATA_HIP_GFX906)
+-    (void) ggml_type;
+-    return 0;   // the wave layout has no kernel for it
++    // The wave layout has no slots kernel for the native formats.  The i-quants go to iq_kernels.cu's generic
++    // mmvq_slots_kernel (a 32-lane row each, row_dot: the per-matrix mmvq's sums, in one launch for up to 32 matrices or
++    // for the card-picked experts), which runs on wave64 through the compat layer like the per-matrix kernel does.
++    // RX Vega 56, GSQ IQ3_S: the routed experts were one launch a matrix (about 25 a layer a decode window).
++    // STRATA_GFX9_IQ_SLOTS=0 keeps one launch a matrix.
++    static const bool iq_slots = [] { const char* v = std::getenv("STRATA_GFX9_IQ_SLOTS"); return !(v && v[0] == '0'); }();
++    switch (ggml_type) {
++    case 16: case 17: case 18: case 21: case 22: case 29: case 19: return iq_slots ? 2 : 0;
++    default: return 0;
++    }
+ #else
+     switch (ggml_type) {
+     case 2: case 6: case 8: case 20: case 39: case 10: case 11: case 12: case 13: case 14: case 23: case 42: return 1;
+diff --git a/engine/src/poly/bell.cuh b/engine/src/poly/bell.cuh
+index cb0d321f3..31aed887d 100644
+--- a/engine/src/poly/bell.cuh
++++ b/engine/src/poly/bell.cuh
+@@ -1,3 +1,9 @@
++
++#if defined(STRATA_HIP_GFX906)
++#include <hip/hip_runtime.h>
++#include <stdint.h>
++#endif
++
+ // src/poly/bell.cuh - the card's side of the doorbell (ExpertBell, kernels.hpp): its loads and stores of the words
+ // the host writes and reads while a kernel runs, and its wait between two looks.  CUDA keeps its volatile accesses
+ // and __threadfence_system(), as before.  On HIP the words are read and written with system-scope atomics (a
+diff --git a/engine/src/poly/engine.cpp b/engine/src/poly/engine.cpp
+index 57107136a..c2c13bfbd 100644
+--- a/engine/src/poly/engine.cpp
++++ b/engine/src/poly/engine.cpp
+@@ -14466,7 +14466,7 @@ void Engine::load(const Options& o) {
+ #if !defined(STRATA_GPU_METAL) && !defined(STRATA_GPU_SYCL)
+     // Opt-in Turing (sm_75) int8 tensor-core prefill (--prompt-int8) for Inkling 2, Gemma 4, and Qwen4 (#340).
+     // Default OFF on Turing CUDA (FP16/cuBLAS), default ON on AMD HIP (--no-prompt-int8 turns it off).
+-#if defined(STRATA_USE_HIP)
++#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+     if (opt_.prompt_int8 >= 0)
+ #endif
+         kernels::gemm_iq_i8_turing(opt_.prompt_int8 == 1);
+diff --git a/engine/src/poly/kernels.cu b/engine/src/poly/kernels.cu
+index 9f8d24e76..1311fe917 100644
+--- a/engine/src/poly/kernels.cu
++++ b/engine/src/poly/kernels.cu
+@@ -1,3 +1,19 @@
++
++#if defined(STRATA_HIP_GFX906)
++#ifndef cublasGemmStridedBatchedEx
++#define cublasGemmStridedBatchedEx hipblasGemmStridedBatchedEx
++#endif
++#ifndef cublasGetStream
++#define cublasGetStream hipblasGetStream
++#endif
++#ifndef cublasSgemm
++#define cublasSgemm hipblasSgemm
++#endif
++#ifndef cublasSgemmStridedBatched
++#define cublasSgemmStridedBatched hipblasSgemmStridedBatched
++#endif
++#endif
++
+ // src/poly/kernels.cu - see the header.  The reference for every formula is llama.cpp's graph of the model and the
+ // ggml ops it builds.  Where a kernel takes several tokens, blockIdx.y is the token unless it says otherwise.
+ #define STRATA_Q81_FASTMATH_DIV 1
+diff --git a/engine/src/poly/mmq_own.cu b/engine/src/poly/mmq_own.cu
+index b8a283d56..5787dedbe 100644
+--- a/engine/src/poly/mmq_own.cu
++++ b/engine/src/poly/mmq_own.cu
+@@ -184,6 +184,12 @@ bool blas_only() {
+ // gemm_iq_f16_grouped has a tile for the matrix on this card
+ bool grouped(int t, int64_t rows, int64_t cols) {
+     const Card c = card();
++#if defined(STRATA_HIP_GFX906)
++    // gfx900 / gfx906: the SIMT grouped tile (iq_kernels.cu gemm_iq_f16_simt_kernel): the halves and FP32 sums of the
++    // BLAS path, one launch, no dequantized matrix in memory.  STRATA_PF_F16SIMT=0 keeps the BLAS path.
++    if (kernels::gemm_iq_f16_grouped_simt())
++        return !blas_only() && dequantized(t) && rows % kTileRows == 0 && cols % 256 == 0;
++#endif
+ #ifdef STRATA_MMQ_OWN_HIP
+     return !blas_only() && c.shared > 0 && dequantized(t) && rows % kTileRows == 0 && whole_tiles(t, cols) &&
+            tile_bytes(t, cols) <= c.shared;
+diff --git a/engine/src/poly/neptune_stubs.cu b/engine/src/poly/neptune_stubs.cu
+new file mode 100644
+index 000000000..a3aed0826
+--- /dev/null
++++ b/engine/src/poly/neptune_stubs.cu
+@@ -0,0 +1,13 @@
++// bench only: kernels that do not exist for gfx900. Qwen4 parts stay unresolved, NemoChonk does not call them
++#include "strata/platform/hip_compat/cuda_runtime.h"
++namespace strata::poly {
++struct DenseTc { DenseTc(bool); ~DenseTc(); static bool enabled() noexcept; static int min_rows() noexcept; void reserve(int) noexcept; void release() noexcept; static bool q8_requant_enabled() noexcept; static int q8_requant_min_rows() noexcept; };
++DenseTc::DenseTc(bool) {} DenseTc::~DenseTc() {} bool DenseTc::enabled() noexcept { return false; } int DenseTc::min_rows() noexcept { return 1 << 30; }
++void DenseTc::reserve(int) noexcept {} void DenseTc::release() noexcept {} bool DenseTc::q8_requant_enabled() noexcept { return false; } int DenseTc::q8_requant_min_rows() noexcept { return 1 << 30; }
++namespace hc_fp8 { bool device_supported() { return false; } bool env_enabled() { return false; } }
++namespace moe_mxfp8 { bool device_supported() { return false; } bool enabled() { return false; } }
++}
++// WMMA kernel of RDNA3/4. false: the caller takes gemm_iq_i8_grouped
++namespace strata::poly {
++bool hip_i8_k128_grouped(int, const void *, size_t, int, int, const void *, int64_t, const int32_t *, int, int, const int32_t *, float *, int64_t, void *, const int32_t *, const int64_t *) { return false; }
++}
+diff --git a/engine/src/poly/qwen4_kv_nvfp4.hpp b/engine/src/poly/qwen4_kv_nvfp4.hpp
+index fb201e42f..7252e9e41 100644
+--- a/engine/src/poly/qwen4_kv_nvfp4.hpp
++++ b/engine/src/poly/qwen4_kv_nvfp4.hpp
+@@ -18,6 +18,10 @@
+ #include <cstdint>
+ #include <cstring>
+ 
++#if defined(STRATA_HIP_GFX906) && defined(__HIPCC__)
++#include <hip/hip_runtime.h>   // gfx900/gfx906 compat build: __host__/__device__/__forceinline__ before the first kernel header
++#endif
++
+ namespace strata::poly {
+ 
+ inline constexpr int kKvNvfp4Group = 16;
+diff --git a/engine/src/poly/runtime.hpp b/engine/src/poly/runtime.hpp
+index ac9b42fed..eda99fac9 100644
+--- a/engine/src/poly/runtime.hpp
++++ b/engine/src/poly/runtime.hpp
+@@ -8,6 +8,22 @@
+ #include <cuda_runtime.h>
+ 
+ #include <algorithm>
++#if defined(STRATA_HIP_GFX906)
++#ifndef cudaMemcpy2D
++#define cudaMemcpy2D hipMemcpy2D
++#endif
++#ifndef cudaDevAttrUnifiedAddressing
++#define cudaDevAttrUnifiedAddressing hipDeviceAttributeUnifiedAddressing
++#endif
++#ifndef cudaDevAttrCanUseHostPointerForRegisteredMem
++#define cudaDevAttrCanUseHostPointerForRegisteredMem hipDeviceAttributeCanUseHostPointerForRegisteredMem
++#endif
++#ifndef cudaGraphInstantiateWithFlags
++#define cudaGraphInstantiateWithFlags hipGraphInstantiateWithFlags
++#endif
++#endif
++
++
+ #include <chrono>
+ #include <cmath>
+ #include <cstdint>

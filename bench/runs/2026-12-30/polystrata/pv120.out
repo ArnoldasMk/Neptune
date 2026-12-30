@@ -1,0 +1,13 @@
+== pv120-a
+ready after 14 s: READY 131072 stop
+ 120000 fill      203.7 tok/s DONE 1 120000 848132.2 0.4 length 0 0 0 32432398 33600000 0 0 0.0 120000 0
+ 120000 prompt    109.9 tok/s (2048 new)   gen  20.51 tok/s, last half  20.50  n=96  vram [7974] paused 6 s | DONE 96 122048 18602.8 4633.1 length 0 0
+ 120000 prompt    140.0 tok/s (2048 new)   gen  19.39 tok/s, last half  19.26  n=96  vram [7974] paused 2 s | DONE 96 124096 14600.5 4900.0 length 0 0
+ 120000 prompt    121.1 tok/s (2048 new)   gen  19.78 tok/s, last half  19.83  n=96  vram [7974] paused 4 s | DONE 96 126144 16876.3 4804.1 length 0 0
+== pv120-b
+ready after 15 s: READY 131072 stop
+ 120000 fill      193.2 tok/s DONE 1 120000 821938.1 0.3 length 0 0 0 29285976 33600000 0 0 0.0 120000 0
+ 120000 prompt    118.6 tok/s (2048 new)   gen  22.68 tok/s, last half  22.84  n=96  vram [7968] paused 4 s | DONE 96 122048 17237.6 4188.3 length 0 0
+ 120000 prompt    135.7 tok/s (2048 new)   gen  22.02 tok/s, last half  21.91  n=96  vram [7968] paused 2 s | DONE 96 124096 15056.9 4314.2 length 0 0
+ 120000 prompt    134.5 tok/s (2048 new)   gen  20.74 tok/s, last half  21.06  n=96  vram [7968] paused 2 s | DONE 96 126144 15197.6 4580.0 length 0 0
+DONE120

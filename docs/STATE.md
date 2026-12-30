@@ -17,7 +17,7 @@ Everything is merged into `neptune` (main folder) and tagged `neptune-128k-v1`. 
 ## Open
 
 - Nothing is running. The user wants to repeat the benchmarks after the RAM is fixed: section 6 of `docs/MORNING.md`
-- PolyStrata is dropped by the user, do not test it again
+- PolyStrata with the user's Vega kernels was tested fairly on 30 December, see section 7 of `docs/MORNING.md`
 - `/mnt/SamsungSSD` is failing: do not read, write or test it
 
 ## Traps
