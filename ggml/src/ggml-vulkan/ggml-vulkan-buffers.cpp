@@ -278,10 +278,14 @@ static size_t ggml_vk_host_allocation_find(const void * ptr) {
     return SIZE_MAX;
 }
 
-void * ggml_vk_host_malloc(size_t size) {
+void * ggml_vk_host_malloc(size_t size, bool coherent) {
     VK_LOG_MEMORY("ggml_vk_host_malloc(" << size << ")");
 
     ggml_vk_instance_init();
+
+    if (coherent && vk_instance.multi_device) {
+        return nullptr;
+    }
 
     if (vk_instance.multi_device) {
         const size_t align      = std::max<size_t>(vk_instance.host_import_alignment, TENSOR_ALIGNMENT);
@@ -302,8 +306,14 @@ void * ggml_vk_host_malloc(size_t size) {
 
     vk_device dev0 = ggml_vk_get_device(0);
     vk_buffer buf;
+    if (coherent && !dev0->coherent_memory) {
+        return nullptr;
+    }
     try {
-        buf = ggml_vk_create_buffer(dev0, size,
+        buf = coherent ? ggml_vk_create_buffer(dev0, size,
+            {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached |
+             vk::MemoryPropertyFlagBits::eDeviceCoherentAMD | vk::MemoryPropertyFlagBits::eDeviceUncachedAMD}) :
+            ggml_vk_create_buffer(dev0, size,
             {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached,
              vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent});
     } catch (vk::SystemError&) {

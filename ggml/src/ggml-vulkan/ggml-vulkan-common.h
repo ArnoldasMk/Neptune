@@ -53,7 +53,7 @@ bool ggml_vk_flash_attn_coopmat_shmem_support(const vk_device& device, const vk_
 vk_buffer ggml_vk_create_buffer_check(vk_device& device, size_t size, vk::MemoryPropertyFlags req_flags, vk::MemoryPropertyFlags fallback_flags = vk::MemoryPropertyFlags(0));
 vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size);
 void ggml_vk_destroy_buffer(vk_buffer& buf);
-void * ggml_vk_host_malloc(size_t size);
+void * ggml_vk_host_malloc(size_t size, bool coherent = false); // coherent: not cached on the device
 void ggml_vk_host_free(void * ptr);
 void ggml_vk_host_get(const vk_device& device, const void * ptr, vk_buffer& buf, size_t& buf_offset);
 void ggml_vk_ensure_sync_staging_buffer(vk_device& device, size_t size);
@@ -266,9 +266,11 @@ void ggml_vk_host_call_set_gate(ggml_backend_vk_context * ctx);
 void ggml_vk_host_call_join_gate(ggml_backend_vk_context * ctx);
 bool ggml_vk_host_call_in_submission(ggml_backend_vk_context * ctx);
 void ggml_vk_host_call_free(ggml_backend_vk_context * ctx);
-// Neptune: true if the device waits for the functions itself (GGML_VK_HOST_CALL_EVENTS=2): records the wait instead of a gated submission
+// true if the device waits for the functions itself (GGML_VK_HOST_CALL_EVENTS=2), with a limit: records the wait instead of a gated submission
 bool ggml_vk_host_call_device_waits(ggml_backend_vk_context * ctx);
 void ggml_vk_host_call_wait(ggml_backend_vk_context * ctx, vk_context & subctx);
+// true once after a wait of the device ran into its limit: the results since then are wrong
+bool ggml_vk_host_call_timed_out(ggml_backend_vk_context * ctx);
 
 // graph
 void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subctx);

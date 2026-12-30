@@ -187,6 +187,7 @@ static bool ggml_vk_internal_op_is(const ggml_tensor * node, const char * id) {
 // The thread of the backend spins while a graph with calls is computed: an application is slowed down by it when its own
 // threads or other programs use all the CPUs
 #define VK_HOST_CALL_MAX_ARGS 4
+#define VK_HOST_CALL_WAIT_MS  1000
 #define VK_HOST_CALL_IDLE_US  2000 // the thread sleeps when no call came for this long
 
 struct vk_host_caller {
@@ -204,17 +205,25 @@ struct vk_host_caller {
 
     // Neptune: GGML_VK_HOST_CALL_EVENTS=1: the shader of the call is followed by an event that the caller thread polls. That is a read of
     // memory, while the fence needs a submission of its own and an interrupt.
-    // 2: also the device waits for the function with an event, so all commands are submitted ahead and the device is never idle between
-    // a call and the submission that follows it. If the process dies during a call, the device waits until the driver resets it.
+    // 2: also the device waits for the function, with a shader that polls a counter in memory that it does not cache (host_wait.comp).
+    // All commands are submitted ahead, so the device is not idle between a call and the submission that follows it.
+    // A wait has a limit of VK_HOST_CALL_WAIT_MS, far below the time after which the driver resets the device. An event of the driver has none.
     // The events are used in turn. A graph has fewer calls than half of them, and the graphs before the last one are finished.
     static constexpr int64_t N_CALLS = 256;
     struct call {
         vk::Event called;
-        vk::Event served;
         void (*fn)(void *) = nullptr;
         void * user        = nullptr;
     };
     int               events = 0;
+
+    // see host_wait.comp
+    struct sync_t {
+        alignas(64) std::atomic<uint32_t> served;
+        alignas(64) std::atomic<uint32_t> timeout;
+        std::atomic<uint32_t> ticks;
+    };
+    sync_t *          sync = nullptr;
     std::vector<call> calls;
 
     vk::Device device;
@@ -287,8 +296,7 @@ static void ggml_vk_host_caller_main(vk_host_caller * hc) {
             }
             ggml_vk_timeline_mark("served");
             if (hc->events > 1) {
-                std::atomic_thread_fence(std::memory_order_seq_cst);
-                hc->device.setEvent(call->served);
+                hc->sync->served.store((uint32_t) (n_served + 1), std::memory_order_seq_cst);
             }
             hc->n_served.store(++n_served);
             t_last = std::chrono::steady_clock::now();
@@ -342,11 +350,21 @@ static vk_host_caller * ggml_vk_get_host_caller(ggml_backend_vk_context * ctx) {
         if (const char * e = getenv("GGML_VK_HOST_CALL_EVENTS"); e != nullptr && getenv("GGML_VK_PERF_LOGGER") == nullptr) {
             ctx->host_caller->events = std::clamp(atoi(e), 0, 2);
         }
+        if (ctx->host_caller->events > 1) {
+            static_assert(sizeof(vk_host_caller::sync_t) == 128);
+            void * mem = ctx->device->pipeline_host_wait ? ggml_vk_host_malloc(sizeof(vk_host_caller::sync_t), true) : nullptr;
+            if (mem == nullptr) {
+                GGML_LOG_WARN("ggml_vulkan: the device cannot wait for the host, GGML_VK_HOST_CALL_EVENTS=1 is used\n");
+                ctx->host_caller->events = 1;
+            } else {
+                memset(mem, 0, sizeof(vk_host_caller::sync_t));
+                ctx->host_caller->sync = (vk_host_caller::sync_t *) mem;
+            }
+        }
         if (ctx->host_caller->events > 0) {
             ctx->host_caller->calls.resize(vk_host_caller::N_CALLS);
             for (auto & c : ctx->host_caller->calls) {
                 c.called = ctx->device->device.createEvent({});
-                c.served = ctx->device->device.createEvent({});
             }
         }
         ctx->host_caller->thread = std::thread(ggml_vk_host_caller_main, ctx->host_caller);
@@ -373,7 +391,6 @@ static void ggml_vk_host_call(ggml_backend_vk_context * ctx, vk_context & subctx
         // signaled when the shader is done and its writes are visible to the host
         vk_host_caller::call & c = hc->calls[hc->n_posted.load() % vk_host_caller::N_CALLS];
         ctx->device->device.resetEvent(c.called);
-        ctx->device->device.resetEvent(c.served);
         auto & buf = subctx->s->buffer->buf;
         buf.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eHost, {},
             { { vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eHostRead | vk::AccessFlagBits::eShaderRead } }, {}, {});
@@ -388,10 +405,30 @@ bool ggml_vk_host_call_device_waits(ggml_backend_vk_context * ctx) {
 // the commands recorded after this wait for the function of the call posted last
 void ggml_vk_host_call_wait(ggml_backend_vk_context * ctx, vk_context & subctx) {
     vk_host_caller * hc = ctx->host_caller;
-    const vk_host_caller::call & c = hc->calls[(hc->n_posted.load() - 1) % vk_host_caller::N_CALLS];
-    subctx->s->buffer->buf.waitEvents({ c.served }, vk::PipelineStageFlagBits::eHost, vk::PipelineStageFlagBits::eComputeShader,
-        { { vk::AccessFlagBits::eHostWrite, vk::AccessFlagBits::eShaderRead } }, {}, {});
+    const vk_op_host_wait_push_constants pc = {
+        ggml_vk_host_bda(ctx->device, hc->sync),
+        (uint64_t) (VK_HOST_CALL_WAIT_MS*1e6/ctx->device->properties.limits.timestampPeriod),
+        (uint32_t) hc->n_posted.load(),
+        1500000, // a second limit: a read of the host memory takes about 1 us
+    };
+    vk_buffer sync_buf  = nullptr;
+    size_t    sync_offs = 0;
+    ggml_vk_host_get(ctx->device, hc->sync, sync_buf, sync_offs);
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_host_wait, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_host_wait, { vk_subbuffer{ sync_buf, sync_offs, sizeof(vk_host_caller::sync_t) } }, pc, { 1, 1, 1 });
+    ggml_vk_sync_buffers(ctx, subctx);
     ctx->host_call_pending = false;
+}
+
+bool ggml_vk_host_call_timed_out(ggml_backend_vk_context * ctx) {
+    vk_host_caller * hc = ctx->host_caller;
+    if (hc == nullptr || hc->sync == nullptr || hc->sync->timeout.load() == 0) {
+        return false;
+    }
+    ggml_vk_synchronize(ctx);
+    hc->sync->timeout.store(0);
+    GGML_LOG_ERROR("ggml_vulkan: the host took more than %d ms for its experts, the last result is wrong\n", VK_HOST_CALL_WAIT_MS);
+    return true;
 }
 
 void ggml_vk_host_call_post(ggml_backend_vk_context * ctx, const ggml_tensor * node) {
@@ -458,7 +495,7 @@ void ggml_vk_host_call_join_gate(ggml_backend_vk_context * ctx) {
 // the thread of the calls polls an event, so the commands after a call can be in the same submission
 bool ggml_vk_host_call_in_submission(ggml_backend_vk_context * ctx) {
     static const bool enabled = getenv("GGML_VK_HOST_CALL_SPLIT") == nullptr;
-    return enabled && ggml_vk_get_host_caller(ctx)->events == 1;
+    return enabled && ggml_vk_get_host_caller(ctx)->events > 0;
 }
 
 void ggml_vk_host_call_free(ggml_backend_vk_context * ctx) {
@@ -476,8 +513,8 @@ void ggml_vk_host_call_free(ggml_backend_vk_context * ctx) {
     ctx->device->device.destroyFence(hc->fence);
     for (auto & c : hc->calls) {
         ctx->device->device.destroyEvent(c.called);
-        ctx->device->device.destroyEvent(c.served);
     }
+    ggml_vk_host_free(hc->sync);
     delete hc;
     ctx->host_caller = nullptr;
 }

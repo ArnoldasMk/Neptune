@@ -4967,6 +4967,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_v4,  "cache_fill_v4",  cache_fill_v4_len,  cache_fill_v4_data,  "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_u32, "cache_fill_u32", cache_fill_u32_len, cache_fill_u32_data, "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_host_call,      "host_call",      host_call_len,      host_call_data,      "main", 1, sizeof(vk_op_host_call_push_constants),    {1, 1, 1}, {}, 1);
+        if (device->shader_clock && device->coherent_memory) {
+            ggml_vk_create_pipeline(device, device->pipeline_host_wait, "host_wait", host_wait_len, host_wait_data, "main", 1, sizeof(vk_op_host_wait_push_constants), {1, 1, 1}, {}, 1);
+        }
         ggml_vk_create_pipeline(device, device->pipeline_host_add_v4,    "host_add_v4",    host_add_v4_len,    host_add_v4_data,    "main", 1, sizeof(vk_op_host_add_push_constants),     {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_host_add_f32,   "host_add_f32",   host_add_f32_len,   host_add_f32_data,   "main", 1, sizeof(vk_op_host_add_push_constants),     {1, 1, 1}, {}, 1);
     }
@@ -5627,6 +5630,7 @@ vk_device ggml_vk_get_device(size_t idx) {
         bool shader_float8_extension = false;
         bool workgroup_memory_explicit_layout_support = false;
         bool shader_clock_support = false;
+        bool coherent_memory_support = false;
 
         for (const auto& properties : ext_props) {
             if (strcmp("VK_KHR_maintenance4", properties.extensionName) == 0) {
@@ -5670,6 +5674,8 @@ vk_device ggml_vk_get_device(size_t idx) {
                 ocp_microscaling_extension = true;
             } else if (strcmp(VK_EXT_SHADER_FLOAT8_EXTENSION_NAME, properties.extensionName) == 0) {
                 shader_float8_extension = true;
+            } else if (strcmp("VK_AMD_device_coherent_memory", properties.extensionName) == 0) {
+                coherent_memory_support = true;
             } else if (strcmp("VK_KHR_shader_clock", properties.extensionName) == 0 &&
                        !getenv("GGML_VK_DISABLE_SHADER_CLOCK")) {
                 shader_clock_support = true;
@@ -6054,6 +6060,14 @@ vk_device ggml_vk_get_device(size_t idx) {
             device_extensions.push_back("VK_KHR_shader_clock");
         }
 
+        VkPhysicalDeviceCoherentMemoryFeaturesAMD coherent_memory_features {};
+        coherent_memory_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COHERENT_MEMORY_FEATURES_AMD;
+        if (coherent_memory_support) {
+            last_struct->pNext = (VkBaseOutStructure *)&coherent_memory_features;
+            last_struct = (VkBaseOutStructure *)&coherent_memory_features;
+            device_extensions.push_back("VK_AMD_device_coherent_memory");
+        }
+
         VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE dot2_features {};
         dot2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MIXED_FLOAT_DOT_PRODUCT_FEATURES_VALVE;
         if (dot2_f16_support) {
@@ -6166,6 +6180,7 @@ vk_device ggml_vk_get_device(size_t idx) {
         device->buffer_device_address = vk12_features.bufferDeviceAddress && device->driver_id != vk::DriverId::eMoltenvk;
         device->vulkan_memory_model = vk12_features.vulkanMemoryModel;
         device->shader_clock = shader_clock_support && shader_clock_features.shaderDeviceClock;
+        device->coherent_memory = coherent_memory_support && coherent_memory_features.deviceCoherentMemory;
 
         if (device->subgroup_size_control) {
             device->subgroup_min_size = subgroup_size_control_props.minSubgroupSize;
@@ -17594,11 +17609,17 @@ static void ggml_backend_vk_host_buffer_free_buffer(ggml_backend_buffer_t buffer
     ggml_vk_host_free(buffer->context);
 }
 
+ggml_backend_buffer_type_t ggml_backend_vk_host_buffer_type();
+
 static ggml_backend_buffer_t ggml_backend_vk_host_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buft, size_t size) {
     VK_LOG_MEMORY("ggml_backend_vk_host_buffer_type_alloc_buffer(" << size << ")");
 
     size += 32;  // Behave like the CPU buffer type
-    void * ptr = ggml_vk_host_malloc(size);
+    // the second type is not cached on the device
+    void * ptr = ggml_vk_host_malloc(size, buft != ggml_backend_vk_host_buffer_type());
+    if (ptr == nullptr && buft != ggml_backend_vk_host_buffer_type()) {
+        ptr = ggml_vk_host_malloc(size);
+    }
     if (ptr == nullptr) {
         GGML_LOG_WARN("ggml_vulkan: Failed to allocate pinned memory\n");
         // fallback to cpu buffer
@@ -17649,6 +17670,12 @@ ggml_backend_buffer_type_t ggml_backend_vk_host_buffer_type() {
     return &ggml_backend_vk_buffer_type_host;
 }
 
+// host memory that the device does not cache: a shader sees what the host writes while it runs
+static ggml_backend_buffer_type_t ggml_backend_vk_coherent_host_buffer_type(ggml_backend_dev_t dev) {
+    static struct ggml_backend_buffer_type buft = *ggml_backend_vk_host_buffer_type();
+    return !vk_instance.multi_device && dev != nullptr && ggml_vk_get_device(0)->coherent_memory ? &buft : nullptr;
+}
+
 static const char * ggml_backend_vk_name(ggml_backend_t backend) {
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
 
@@ -17669,6 +17696,12 @@ static ggml_backend_buffer_type_t ggml_backend_vk_get_default_buffer_type(ggml_b
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
 
     return &ctx->device->buffer_type;
+}
+
+// GGML_VK_INLINE_INPUTS=0 copies each input with a submission of its own
+static size_t ggml_backend_vk_inline_host_input_size(void) {
+    static const char * env = getenv("GGML_VK_INLINE_INPUTS");
+    return env != nullptr && atoi(env) == 0 ? 0 : 512*1024;
 }
 
 static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
@@ -17694,6 +17727,15 @@ static void ggml_backend_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_ten
     vk_buffer buf = buf_ctx->dev_buffer;
 
     auto dst_offset = vk_tensor_offset(tensor) + tensor->view_offs + offset;
+
+    // small tensors become a part of the commands, so the caller can overwrite the data and nothing has to be waited for
+    if (n_copies == 1 && size <= ggml_backend_vk_inline_host_input_size() && size % 4 == 0 && dst_offset % 4 == 0) {
+        ggml_vk_sync_buffers(nullptr, cpy_ctx);
+        for (size_t i = 0; i < size; i += 65536) {
+            cpy_ctx->s->buffer->buf.updateBuffer(buf->buffer, dst_offset + i, std::min<size_t>(size - i, 65536), (const uint8_t *) data + i);
+        }
+        return;
+    }
 
     bool ret = ggml_vk_buffer_write_2d_async(cpy_ctx, buf, dst_offset, data, stride_data, stride_tensor, size, n_copies);
 
@@ -18957,7 +18999,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
     VK_LOG_DEBUG("ggml_backend_vk_graph_compute(" << cgraph->n_nodes << " nodes)");
     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
 
-    if (ctx->device->device_lost) {
+    if (ctx->device->device_lost || ggml_vk_host_call_timed_out(ctx)) {
         return GGML_STATUS_FAILED;
     }
 
@@ -19174,7 +19216,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             // and before the first node that takes the result of a host call: the nodes before it do not wait for the function
             const bool host_gate = ctx->host_call_pending &&
                 (ggml_vk_internal_op_reads_host_call(cgraph->nodes[i]) || ggml_vk_internal_op_is_host_call(cgraph->nodes[i]));
-            if (submitted_nodes > 0 && (host_gate || (flops_per_submit != 0 && batch_flops + node_flops >= flops_per_submit))) {
+            if (submitted_nodes > 0 && ((host_gate && !ggml_vk_host_call_device_waits(ctx)) || (flops_per_submit != 0 && batch_flops + node_flops >= flops_per_submit))) {
                 vk_context flush_ctx = ggml_vk_get_compute_ctx(ctx);
                 ggml_vk_ctx_end(flush_ctx);
                 flush_ctx->exit_tensor_idx = -1;
@@ -19486,7 +19528,9 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
         // the commands up to a host call are submitted with it, its function is called when they are done
         const bool host_call = ggml_vk_internal_op_is_host_call(cgraph->nodes[i]);
 
-        bool submit = (submitted_nodes >= ctx->device->max_nodes_per_submit) ||
+        // when the device waits for the calls, the commands are recorded far ahead: fewer and larger submissions
+        const uint32_t max_nodes = ggml_vk_host_call_device_waits(ctx) ? ctx->device->max_nodes_per_submit*8 : ctx->device->max_nodes_per_submit;
+        bool submit = (submitted_nodes >= max_nodes) ||
                       (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
                       (i + ctx->num_additional_fused_ops >= last_node) ||
                       (almost_ready && !ctx->almost_ready_fence_pending) ||
@@ -21322,6 +21366,12 @@ static ggml_backend_feature * ggml_backend_vk_get_features(ggml_backend_reg_t re
 
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     UNUSED(reg);
+    if (strcmp(name, "ggml_backend_inline_host_input_size") == 0) {
+        return (void *) ggml_backend_vk_inline_host_input_size;
+    }
+    if (strcmp(name, "ggml_backend_dev_coherent_host_buffer_type") == 0) {
+        return (void *) ggml_backend_vk_coherent_host_buffer_type;
+    }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *) ggml_backend_vk_get_features;
     }

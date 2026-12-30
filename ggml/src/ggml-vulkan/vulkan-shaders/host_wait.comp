@@ -1,0 +1,49 @@
+#version 450
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_realtime_clock : require
+
+// Wait until the host has served a call of ggml_internal_host_call. The wait has a limit, so that the driver never has to reset the
+// device: after the first wait that runs into it, all the others return at once.
+// The memory must be uncached on the device, else the loop does not see the write of the host.
+
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 64) coherent volatile buffer SYNC {
+    uint served;     // number of served calls, written by the host
+    uint pad0[15];
+    uint timeout;    // 1 after a wait ran into the limit
+    uint pad1[15];
+    uint ticks;      // sum of all waits
+};
+
+layout(push_constant) uniform parameter {
+    uint64_t sync_addr;
+    uint64_t max_ticks;
+    uint     want;
+    uint     max_iter;
+} p;
+
+void main() {
+    SYNC s = SYNC(p.sync_addr);
+    if (s.timeout != 0) {
+        return;
+    }
+
+    const uint64_t t0 = clockRealtimeEXT();
+    bool ok = false;
+    for (uint i = 0; i < p.max_iter; ++i) {
+        if (int(s.served - p.want) >= 0) {
+            ok = true;
+            break;
+        }
+        if ((i & 15u) == 15u && clockRealtimeEXT() - t0 > p.max_ticks) {
+            break;
+        }
+    }
+    if (!ok) {
+        s.timeout = 1;
+    }
+    s.ticks = s.ticks + uint(clockRealtimeEXT() - t0);
+}

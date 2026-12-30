@@ -1468,6 +1468,13 @@ struct vk_op_host_call_push_constants {
     uint32_t n_args;
 };
 
+struct vk_op_host_wait_push_constants {
+    uint64_t sync_addr;
+    uint64_t max_ticks;
+    uint32_t want;
+    uint32_t max_iter;
+};
+
 struct vk_op_host_add_push_constants {
     uint64_t ticket;
     uint64_t rows;

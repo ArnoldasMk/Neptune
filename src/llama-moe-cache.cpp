@@ -1856,7 +1856,12 @@ struct llama_moe_cache::impl {
         hp.size       = hp.off_result + GGML_PAD(n_out*n_expert_used*max_in_graph*sizeof(float), 64);
 
         if (!no_alloc) {
-            hp.buf.reset(ggml_backend_buft_alloc_buffer(buft_host, hp.size));
+            // memory that the device does not cache, if there is any: the device can then read the result while the graph runs
+            ggml_backend_dev_t dev = ggml_backend_get_device(backend);
+            const auto coherent_buft = (ggml_backend_buffer_type_t (*)(ggml_backend_dev_t)) ggml_backend_reg_get_proc_address(
+                    ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_coherent_host_buffer_type");
+            ggml_backend_buffer_type_t buft = coherent_buft ? coherent_buft(dev) : nullptr;
+            hp.buf.reset(ggml_backend_buft_alloc_buffer(buft ? buft : buft_host, hp.size));
             hp.backend.reset(ggml_backend_dev_init(cpu_dev, nullptr));
             if (!hp.buf || !hp.backend) {
                 hp.buf.reset();
@@ -2209,7 +2214,8 @@ struct llama_moe_cache::impl {
     // true if these threads leave CPUs to the device backend, which spins on one of its threads while it waits for serve():
     // with all the CPUs in use by the threads of the context, that thread would slow them down a lot
     static bool host_threads_spare(const llama_cparams & cparams, int64_t n_tokens) {
-        return host_threads(cparams, n_tokens) + 2 <= (int32_t) std::thread::hardware_concurrency();
+        static const int32_t n_cpus = std::thread::hardware_concurrency(); // reads a file
+        return host_threads(cparams, n_tokens) + 2 <= n_cpus;
     }
 
     // the CPU part of layer il for the tokens of selected: the chain that build gives for the experts of the host, copied once

@@ -865,6 +865,7 @@ struct vk_device_struct {
     bool buffer_device_address;
     bool vulkan_memory_model;
     bool shader_clock;
+    bool coherent_memory; // VK_AMD_device_coherent_memory: host memory that the device does not cache
 
     bool add_rms_fusion;
     uint32_t partials_binding_alignment;
@@ -1209,6 +1210,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_cache_fill_v4;
     vk_pipeline pipeline_cache_fill_u32;
     vk_pipeline pipeline_host_call;
+    vk_pipeline pipeline_host_wait;
     vk_pipeline pipeline_host_add_v4;
     vk_pipeline pipeline_host_add_f32;
 
