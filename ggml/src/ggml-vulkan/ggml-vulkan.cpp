@@ -4000,6 +4000,32 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         device->matmul_id_tile_selector = device->matmul_tile_selector;
     }
 
+    // GCN without the f16 dot product: a kernel that keeps b in scalar registers takes the place of the large tile
+    if (device->architecture == AMD_GCN && device->fp16 && !device->dot2_f16 && !device->coopmat_support && device->subgroup_ballot && device->subgroup_size == 64 &&
+            device->subgroup_require_full_support && device->properties.limits.maxComputeSharedMemorySize >= 16384 && getenv("GGML_VK_DISABLE_MATMUL_WAVE") == nullptr) {
+        auto const &create_wave = [&](ggml_type type, bool id, const char * name, size_t len, const char * data) {
+            auto & vec = device->pipeline_matmul[{type, GGML_TYPE_F32, id, true, false, GGML_TYPE_F32}];
+            if (vec.size() == 2) {
+                vk_matmul_pipeline_pair pair{};
+                // the rows of a must start and end with a chunk of the shader, other sizes use the medium tile
+                pair.align     = type == GGML_TYPE_MXFP4 ? 128 : 64;
+                pair.unaligned = vec[1].unaligned;
+                pair.aligned   = std::make_shared<vk_pipeline_struct>();
+                vec.push_back(pair);
+            }
+            if (vec.size() == 3) {
+                ggml_vk_create_pipeline(device, vec[2].aligned, name, len, data, "main", id ? mul_mat_id_param_count : 4,
+                    id ? sizeof(vk_mat_mat_id_push_constants) : sizeof(vk_mat_mat_push_constants), { 256, 64, 1 }, { 256, 256, 64 }, 1, false, true, 64);
+            }
+        };
+        create_wave(GGML_TYPE_Q8_0,  false, "matmul_wave_q8_0",     matmul_wave_q8_0_len,     matmul_wave_q8_0_data);
+        create_wave(GGML_TYPE_MXFP4, false, "matmul_wave_mxfp4",    matmul_wave_mxfp4_len,    matmul_wave_mxfp4_data);
+        create_wave(GGML_TYPE_Q8_0,  true,  "matmul_id_wave_q8_0",  matmul_id_wave_q8_0_len,  matmul_id_wave_q8_0_data);
+        create_wave(GGML_TYPE_MXFP4, true,  "matmul_id_wave_mxfp4", matmul_id_wave_mxfp4_len, matmul_id_wave_mxfp4_data);
+        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_wave_q8_0, "lightning_indexer_wave_q8_0", lightning_indexer_wave_q8_0_len, lightning_indexer_wave_q8_0_data, "main", 5,
+            sizeof(vk_op_lightning_indexer_push_constants), { 1, 1, 1 }, {}, 1, false, true, 64);
+    }
+
     // mul mat vec
 
     // the number of rows computed per shader depends on GPU model and quant
@@ -14323,9 +14349,14 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
     static const bool few_enabled = getenv("GGML_VK_DISABLE_INDEXER_FEW") == nullptr;
     const bool     few        = few_enabled && n_tokens <= 3 && n_heads == 4 && k->nb[2] % 4 == 0 && k->nb[3] % 4 == 0 && ggml_vk_tensor_subbuffer(ctx, k).offset % 4 == 0 && q->ne[0] == 128 && q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0 &&
                                 ggml_vk_tensor_subbuffer(ctx, q).offset % 16 == 0 && ctx->device->pipeline_lightning_indexer_few_f32[k->type] != nullptr;
-    const uint32_t n_tiles_kv = CEIL_DIV(n_kv, 64);
-    const uint32_t n_tiles_t  = few ? n_tokens : CEIL_DIV(n_tokens, 8);
-    if (few) {
+    // one workgroup per 256 keys and 16 tokens, see lightning_indexer_wave.comp
+    const bool     wave       = !few && n_tokens >= 16 && n_heads == 4 && k->type == GGML_TYPE_Q8_0 && k->nb[2] % 68 == 0 && k->nb[3] % 68 == 0 && ggml_vk_tensor_subbuffer(ctx, k).offset % 4 == 0 && q->ne[0] == 128 &&
+                                q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0 && ggml_vk_tensor_subbuffer(ctx, q).offset % 16 == 0 && ctx->device->pipeline_lightning_indexer_wave_q8_0 != nullptr;
+    const uint32_t n_tiles_kv = CEIL_DIV(n_kv, wave ? 256 : 64);
+    const uint32_t n_tiles_t  = few ? n_tokens : CEIL_DIV(n_tokens, wave ? 16 : 8);
+    if (wave) {
+        pipeline = ctx->device->pipeline_lightning_indexer_wave_q8_0;
+    } else if (few) {
         pipeline = ctx->device->pipeline_lightning_indexer_few_f32[k->type];
     }
 

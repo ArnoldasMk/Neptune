@@ -1,0 +1,101 @@
+#version 450
+
+// Scores of the sparse attention as a matrix product, see mul_mm_wave.comp. A workgroup has 256 keys (q8_0) and 16 tokens with 4 heads each
+
+#include "mul_mm_wave_types.glsl"
+
+#define HEADS 4
+#define TOKENS (COLS / HEADS)
+
+layout (local_size_x = BM, local_size_y = 1, local_size_z = 1) in;
+
+layout (binding = 0) readonly buffer QBuf {vec4 q[];};
+layout (binding = 1) readonly buffer KBuf {chunk data_a[];};
+layout (binding = 2) readonly buffer WBuf {float weights[];};
+layout (binding = 3) readonly buffer MBuf {float16_t mask[];};
+layout (binding = 4) writeonly buffer DstBuf {float dst[];};
+
+layout (push_constant) uniform PushConstants {
+    uint n_kv;
+    uint n_heads;
+    uint n_tokens;
+    uint n_masks;
+    uint q_nb1;
+    uint q_nb2;
+    uint q_nb3;
+    uint k_nb2;
+    uint k_nb3;
+    uint w_nb1;
+    uint w_nb3;
+    uint m_nb1;
+    uint m_nb3;
+    uint d_nb1;
+    uint d_nb3;
+};
+
+#include "mul_mm_wave_funcs.glsl"
+
+void main() {
+    const uint lane = gl_SubgroupInvocationID;
+    const uint ik0  = gl_WorkGroupID.x * BM;
+    const uint t0   = gl_WorkGroupID.y * 16 + gl_SubgroupID * TOKENS;
+    const uint s    = gl_WorkGroupID.z;
+
+    const uint key = ik0 + gl_LocalInvocationIndex;
+    const uint pos_a = (key * k_nb2 + s * k_nb3) / 68;
+    const bool active_wave = t0 < n_tokens;
+
+    const uint tq = t0 + lane / 16;
+    const uint pos_q = ((lane / 4) % HEADS * q_nb1 + tq * q_nb2 + s * q_nb3) / 4 + (lane % 4) * 2;
+
+    // f16 within a block, f32 for the total: the order of the scores matters
+    vec4 totals[COLS];
+    [[unroll]] for (uint c = 0; c < COLS; c++) {
+        totals[c] = vec4(0.0);
+    }
+
+    for (uint block = 0; block < 128; block += BK) {
+        load_a(pos_a, block, key < n_kv);
+
+        f16vec2 b[4] = { f16vec2(0.0), f16vec2(0.0), f16vec2(0.0), f16vec2(0.0) };
+        if (tq < n_tokens) {
+            const f16vec4 b0 = f16vec4(q[pos_q + block / 4]);
+            const f16vec4 b1 = f16vec4(q[pos_q + block / 4 + 1]);
+            b[0] = b0.xy; b[1] = b0.zw; b[2] = b1.xy; b[3] = b1.zw;
+        }
+
+        barrier();
+
+        if (active_wave) {
+            f16vec4 sums[COLS];
+            [[unroll]] for (uint c = 0; c < COLS; c++) {
+                sums[c] = f16vec4(0.0);
+            }
+            mul_add_block(b, sums);
+            [[unroll]] for (uint c = 0; c < COLS; c++) {
+                totals[c] += vec4(sums[c]);
+            }
+        }
+
+        barrier();
+    }
+
+    const uint ik = ik0 + lane * ROWS;
+    [[unroll]] for (uint j = 0; j < TOKENS; j++) {
+        const uint t = t0 + j;
+        if (t >= n_tokens) {
+            break;
+        }
+        vec4 score = vec4(0.0);
+        [[unroll]] for (uint h = 0; h < HEADS; h++) {
+            score += max(totals[j * HEADS + h], vec4(0.0)) * weights[h + t * w_nb1 + s * w_nb3];
+        }
+        const uint pos_m = ik + t * m_nb1 + (s % n_masks) * m_nb3;
+        const uint pos_d = ik + t * d_nb1 + s * d_nb3;
+        [[unroll]] for (uint r = 0; r < ROWS; r++) {
+            if (ik + r < n_kv) {
+                dst[pos_d + r] = score[r] + float(mask[pos_m + r]);
+            }
+        }
+    }
+}

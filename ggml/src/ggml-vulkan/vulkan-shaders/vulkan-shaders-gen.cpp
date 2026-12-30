@@ -994,6 +994,12 @@ void process_shaders() {
         string_to_spv("lightning_indexer_few_f32", "lightning_indexer_few.comp", li_dict, fp16);
     }
 
+    for (const std::string tname : {"q8_0", "mxfp4"}) {
+        string_to_spv("matmul_wave_" + tname, "mul_mm_wave.comp", {{"DATA_A_" + to_uppercase(tname), "1"}});
+        string_to_spv("matmul_id_wave_" + tname, "mul_mm_wave.comp", {{"DATA_A_" + to_uppercase(tname), "1"}, {"MUL_MAT_ID", "1"}});
+    }
+    string_to_spv("lightning_indexer_wave_q8_0", "lightning_indexer_wave.comp", {});
+
     string_to_spv("rwkv_wkv7_f32", "wkv7.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
 
     string_to_spv("gated_delta_net_f32", "gated_delta_net.comp", merge_maps(base_dict, {{"FLOAT_TYPE", "float"}, {"USE_SUBGROUP_ADD", "1"}, {"USE_SUBGROUP_CLUSTERED", "1"}}));

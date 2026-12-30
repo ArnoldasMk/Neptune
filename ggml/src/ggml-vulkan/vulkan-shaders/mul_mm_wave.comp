@@ -1,0 +1,152 @@
+#version 450
+
+// Matrix product for GCN with f16 accumulation. All 64 lanes of a wave work on the same 16 columns of b, so b is read into
+// scalar registers and does not take shared memory bandwidth. The rows of a are split over the lanes.
+
+#include "mul_mm_wave_types.glsl"
+
+layout (local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+layout (constant_id = 0) const uint BLOCK_SIZE = 256;
+layout (constant_id = 2) const uint BN = 64;
+
+layout (binding = 0) readonly buffer A {chunk data_a[];};
+layout (binding = 1) readonly buffer B {vec4 data_b[];};
+layout (binding = 2) writeonly buffer D {float data_d[];};
+#ifdef MUL_MAT_ID
+layout (binding = 3) readonly buffer IDS {int data_ids[];};
+layout (binding = 4) readonly buffer RowMap {uint data_row_map[];};
+#endif
+
+layout (push_constant) uniform parameter
+{
+    uint M;
+    uint N;
+    uint K;
+    uint stride_a;
+    uint stride_b;
+    uint stride_d;
+    uint batch_stride_a;
+    uint batch_stride_b;
+    uint batch_stride_d;
+#ifdef MUL_MAT_ID
+    uint nei0;
+    uint nei1;
+    uint nbi1;
+    uint ne11;
+    uint n_experts;
+    uint row_ids_offset;
+#else
+    uint base_work_group_z;
+    uint num_batches;
+    uint k_split;
+    uint ne02;
+    uint ne12;
+    uint broadcast2;
+    uint broadcast3;
+#endif
+} p;
+
+#include "mul_mm_wave_funcs.glsl"
+
+void main() {
+    const uint lane = gl_SubgroupInvocationID;
+    const uint col0 = gl_SubgroupID * COLS;
+
+    const uint blocks_m = (p.M + BM - 1) / BM;
+    const uint ir = gl_WorkGroupID.x % blocks_m;
+#ifdef MUL_MAT_ID
+    const uint tile_idx = gl_WorkGroupID.y + gl_WorkGroupID.z * gl_NumWorkGroups.y;
+    if (tile_idx >= data_row_map[0]) {
+        return;
+    }
+    const uint expert_idx = data_row_map[1 + 2 * tile_idx];
+    const uint n_cols     = data_row_map[2 + 2 * tile_idx];
+    const uint start_k = 0;
+    const uint end_k   = p.K;
+    const uint pos_a = (expert_idx * p.batch_stride_a + (ir * BM + gl_LocalInvocationIndex) * p.stride_a) / CHUNK_K;
+#else
+    const uint ik = gl_WorkGroupID.x / blocks_m;
+    const uint ic = gl_WorkGroupID.y;
+    const uint batch_idx = gl_WorkGroupID.z + p.base_work_group_z;
+    const uint i13 = batch_idx / p.ne12;
+    const uint i12 = batch_idx % p.ne12;
+    const uint batch_idx_a = (i13 / p.broadcast3) * p.ne02 + i12 / p.broadcast2;
+    const uint n_cols  = min(p.N - ic * BN, BN);
+    const uint start_k = ik * p.k_split;
+    const uint end_k   = min(p.K, (ik + 1) * p.k_split);
+    const uint pos_a = (batch_idx_a * p.batch_stride_a + (ir * BM + gl_LocalInvocationIndex) * p.stride_a) / CHUNK_K;
+#endif
+    const bool active_wave = col0 < n_cols;
+    const bool row_ok = ir * BM + gl_LocalInvocationIndex < p.M;
+
+    // the column that this lane reads for its wave, 8 of the 32 values
+    const uint col = col0 + lane / 4;
+    const bool col_ok = col < n_cols;
+    uint pos_b = 0;
+    if (col_ok) {
+#ifdef MUL_MAT_ID
+        const uint id = data_row_map[p.row_ids_offset + tile_idx * BN + col];
+        pos_b = (id >> 16) * p.batch_stride_b + ((id & 0xffffu) % p.ne11) * p.stride_b;
+#else
+        pos_b = batch_idx * p.batch_stride_b + (ic * BN + col) * p.stride_b;
+#endif
+        pos_b += (lane % 4) * 8;
+    }
+
+    // f16 within a block, f32 for the total
+    vec4 totals[COLS];
+    [[unroll]] for (uint c = 0; c < COLS; c++) {
+        totals[c] = vec4(0.0);
+    }
+
+    for (uint block = start_k; block < end_k; block += BK) {
+        load_a(pos_a, block, row_ok);
+
+        f16vec2 b[4];
+        if (col_ok) {
+            const f16vec4 b0 = f16vec4(data_b[(pos_b + block) / 4]);
+            const f16vec4 b1 = f16vec4(data_b[(pos_b + block) / 4 + 1]);
+            b[0] = b0.xy; b[1] = b0.zw; b[2] = b1.xy; b[3] = b1.zw;
+        } else {
+            b[0] = b[1] = b[2] = b[3] = f16vec2(0.0);
+        }
+
+        barrier();
+
+        if (active_wave) {
+            f16vec4 sums[COLS];
+            [[unroll]] for (uint c = 0; c < COLS; c++) {
+                sums[c] = f16vec4(0.0);
+            }
+            mul_add_block(b, sums);
+            [[unroll]] for (uint c = 0; c < COLS; c++) {
+                totals[c] += vec4(sums[c]);
+            }
+        }
+
+        barrier();
+    }
+
+    if (!active_wave) {
+        return;
+    }
+
+    const uint row = ir * BM + lane * ROWS;
+    [[unroll]] for (uint c = 0; c < COLS; c++) {
+        if (col0 + c >= n_cols) {
+            break;
+        }
+#ifdef MUL_MAT_ID
+        const uint id = data_row_map[p.row_ids_offset + tile_idx * BN + col0 + c];
+        const uint pos_d = (id >> 16) * p.batch_stride_d + (id & 0xffffu) * p.stride_d + row;
+#else
+        const uint pos_d = batch_idx * p.batch_stride_d + ik * p.batch_stride_d * p.num_batches + (ic * BN + col0 + c) * p.stride_d + row;
+#endif
+        [[unroll]] for (uint r = 0; r < ROWS; r++) {
+            if (row + r < p.M) {
+                data_d[pos_d + r] = totals[c][r];
+            }
+        }
+    }
+}

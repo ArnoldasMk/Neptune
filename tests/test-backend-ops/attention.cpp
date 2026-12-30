@@ -2159,12 +2159,21 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         test_cases.emplace_back(new test_lightning_indexer(128, 4, 65, 33, 2, 1, type_K, 16));
     }
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 65, 33, 2, 1, GGML_TYPE_F32, 1));
+    for (int64_t kv : {256, 300, 1001}) {
+        for (int64_t bs : {16, 21, 64}) {
+            test_cases.emplace_back(new test_lightning_indexer(128, 4, kv, bs, 1, 1, GGML_TYPE_Q8_0));
+            test_cases.emplace_back(new test_lightning_indexer(128, 4, kv, bs, 2, 1, GGML_TYPE_Q8_0));
+        }
+    }
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)
 #endif
 
 void add_perf_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    // NemoChonk prefill at 120K tokens, one chunk of 512 tokens
+    test_cases.emplace_back(new test_lightning_indexer(128, 4, 122112, 512, 1, 1, GGML_TYPE_Q8_0));
+
 
     // Qwen3.8-Flash-Next pooled indexer prefill.
     test_cases.emplace_back(new test_lightning_indexer(128, 4, 1088, 1024, 1, 1, GGML_TYPE_F32));
