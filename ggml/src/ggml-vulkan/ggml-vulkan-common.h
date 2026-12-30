@@ -53,7 +53,7 @@ bool ggml_vk_flash_attn_coopmat_shmem_support(const vk_device& device, const vk_
 vk_buffer ggml_vk_create_buffer_check(vk_device& device, size_t size, vk::MemoryPropertyFlags req_flags, vk::MemoryPropertyFlags fallback_flags = vk::MemoryPropertyFlags(0));
 vk_buffer ggml_vk_create_buffer_device(vk_device& device, size_t size);
 void ggml_vk_destroy_buffer(vk_buffer& buf);
-void * ggml_vk_host_malloc(size_t size);
+void * ggml_vk_host_malloc(size_t size, bool coherent = false); // coherent: not cached on the device
 void ggml_vk_host_free(void * ptr);
 void ggml_vk_host_get(const vk_device& device, const void * ptr, vk_buffer& buf, size_t& buf_offset);
 void ggml_vk_ensure_sync_staging_buffer(vk_device& device, size_t size);
@@ -247,6 +247,37 @@ void ggml_vk_conv_2d_dw(ggml_backend_vk_context * ctx, vk_context& subctx, const
 void ggml_vk_leaky_relu(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, ggml_tensor * dst);
 vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * dst, ggml_op op);
 vk_pipeline ggml_vk_add_rms_pipeline(ggml_backend_vk_context * ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst);
+
+// internal ops, see ggml_internal_op_id
+bool ggml_vk_internal_op_supported(const vk_device & device, const ggml_tensor * op);
+// false if the op is not one of the backend
+bool ggml_vk_op_internal(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst);
+// the sources that the op updates in place
+std::vector<const ggml_tensor *> ggml_vk_internal_op_writes(const ggml_tensor * node);
+bool ggml_vk_internal_op_is_cache_fill(const ggml_tensor * node);
+bool ggml_vk_internal_op_is_host_call(const ggml_tensor * node);
+// ggml_internal_stream_acquire and ggml_internal_stream_release, see vk_stream
+bool ggml_vk_internal_op_is_stream_acquire(const ggml_tensor * node);
+bool ggml_vk_internal_op_is_stream_release(const ggml_tensor * node);
+// submits the copies of all ggml_internal_stream_acquire of the graph to the second queue. true if there are any
+bool ggml_vk_stream_begin(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph);
+void ggml_vk_stream_free(ggml_backend_vk_context * ctx);
+// true if the node takes the result of a ggml_internal_host_call
+bool ggml_vk_internal_op_reads_host_call(const ggml_tensor * node);
+// after the commands of a ggml_internal_host_call were submitted: have its function called when they are done
+void ggml_vk_host_call_post(ggml_backend_vk_context * ctx, const ggml_tensor * node);
+// wait for the function of the last call
+void ggml_vk_host_call_join(ggml_backend_vk_context * ctx);
+void ggml_vk_host_call_set_gate(ggml_backend_vk_context * ctx);
+void ggml_vk_host_call_join_gate(ggml_backend_vk_context * ctx);
+bool ggml_vk_host_call_in_submission(ggml_backend_vk_context * ctx);
+void ggml_vk_host_call_free(ggml_backend_vk_context * ctx);
+// true if the device waits for the functions itself (GGML_VK_HOST_CALL_EVENTS=2), with a limit: records the wait instead of a gated submission
+bool ggml_vk_host_call_device_waits(ggml_backend_vk_context * ctx);
+void ggml_vk_host_call_wait(ggml_backend_vk_context * ctx, vk_context & subctx);
+// true once after a wait of the device ran into its limit: the results since then are wrong
+bool ggml_vk_host_call_timed_out(ggml_backend_vk_context * ctx);
+uint64_t ggml_vk_host_call_wait_ns(ggml_backend_vk_context * ctx);
 
 // graph
 void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subctx);

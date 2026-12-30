@@ -50,8 +50,44 @@ static std::vector<uint32_t> ggml_vk_find_memory_properties(const vk::PhysicalDe
     return indices;
 }
 
+// After the free of a large buffer the kernel can need some milliseconds to release it. A new buffer that does not fit until then goes to
+// system memory, and stays there: the device then reads it over the bus. So wait for the room, with a limit.
+static void ggml_vk_wait_for_room(vk_device & device, size_t size) {
+    static const bool enabled = getenv("GGML_VK_DISABLE_WAIT_FOR_ROOM") == nullptr;
+    if (!enabled || size < 64*1024*1024 || device->uma || !vk_instance.device_supports_membudget[device->idx]) {
+        return;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    for (;;) {
+        vk::PhysicalDeviceMemoryBudgetPropertiesEXT budget;
+        vk::PhysicalDeviceMemoryProperties2 props;
+        props.pNext = &budget;
+        device->physical_device.getMemoryProperties2(&props);
+        int64_t room = -1;
+        vk::DeviceSize heap_size = 0;
+        for (uint32_t i = 0; i < props.memoryProperties.memoryHeapCount; ++i) {
+            const auto & heap = props.memoryProperties.memoryHeaps[i];
+            if ((heap.flags & vk::MemoryHeapFlagBits::eDeviceLocal) && heap.size > heap_size) {
+                heap_size = heap.size;
+                room      = (int64_t) budget.heapBudget[i] - (int64_t) budget.heapUsage[i];
+            }
+        }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (room >= (int64_t) size || room < 0 || ms > 300) {
+            if (ms > 1) {
+                GGML_LOG_DEBUG("ggml_vulkan: waited %.0f ms for %zu MiB of device memory, %lld MiB are free\n", ms, size >> 20, (long long) (room >> 20));
+            }
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
 static vk_buffer ggml_vk_create_buffer(vk_device& device, size_t size, const std::initializer_list<vk::MemoryPropertyFlags> & req_flags_list,
                                        void *import_ptr = nullptr) {
+    if (*req_flags_list.begin() & vk::MemoryPropertyFlagBits::eDeviceLocal) {
+        ggml_vk_wait_for_room(device, size);
+    }
     VK_LOG_DEBUG("ggml_vk_create_buffer(" << device->name << ", " << size << ", " << to_string(req_flags_list.begin()[0]) << ", " << to_string(req_flags_list.begin()[req_flags_list.size()-1]) << ")");
     if (size > device->max_buffer_size) {
         throw vk::OutOfDeviceMemoryError("Requested buffer size exceeds device buffer size limit");
@@ -278,10 +314,14 @@ static size_t ggml_vk_host_allocation_find(const void * ptr) {
     return SIZE_MAX;
 }
 
-void * ggml_vk_host_malloc(size_t size) {
+void * ggml_vk_host_malloc(size_t size, bool coherent) {
     VK_LOG_MEMORY("ggml_vk_host_malloc(" << size << ")");
 
     ggml_vk_instance_init();
+
+    if (coherent && vk_instance.multi_device) {
+        return nullptr;
+    }
 
     if (vk_instance.multi_device) {
         const size_t align      = std::max<size_t>(vk_instance.host_import_alignment, TENSOR_ALIGNMENT);
@@ -302,8 +342,14 @@ void * ggml_vk_host_malloc(size_t size) {
 
     vk_device dev0 = ggml_vk_get_device(0);
     vk_buffer buf;
+    if (coherent && !dev0->coherent_memory) {
+        return nullptr;
+    }
     try {
-        buf = ggml_vk_create_buffer(dev0, size,
+        buf = coherent ? ggml_vk_create_buffer(dev0, size,
+            {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached |
+             vk::MemoryPropertyFlagBits::eDeviceCoherentAMD | vk::MemoryPropertyFlagBits::eDeviceUncachedAMD}) :
+            ggml_vk_create_buffer(dev0, size,
             {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent | vk::MemoryPropertyFlagBits::eHostCached,
              vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent});
     } catch (vk::SystemError&) {

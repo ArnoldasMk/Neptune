@@ -2007,6 +2007,10 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
     ggml_tensor * x_s = get_input_scale(w);
     // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
+    if (slots != nullptr && cached && moe_cache->streaming()) {
+        return moe_cache->build_stream_mul_mat_id(*this, w, cur_mm, slots, il);
+    }
+
     // the experts in the MoE cache are selected by their slots
     ggml_tensor * res = slots == nullptr ?
         ggml_mul_mat_id_ext(ctx0, w, cur_mm, ids, w_s, x_s) :
@@ -2819,6 +2823,11 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(experts, "ffn_moe_weighted", il);
     }
 
+    // the experts that the host computes are read below: nodes that do not depend on them can run meanwhile
+    if (moe_overlap) {
+        moe_overlap();
+    }
+
     ggml_build_forward_expand(gf, experts);
 
     ggml_tensor * cur_experts[LLAMA_MAX_EXPERTS] = { nullptr };
@@ -3281,10 +3290,13 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
 }
 
 // sort top_k cells ascending for deterministic attention summation order
-static ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * top_k, int64_t n_tokens) {
+ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * top_k, int64_t n_tokens) {
     const int64_t n_top = top_k->ne[0];
 
     ggml_tensor * rows  = ggml_reshape_2d(ctx, top_k, n_top, n_tokens);
+    if (top_k->op == GGML_OP_TOP_K && top_k->op_params[0] == GGML_TOP_K_ORDERED) {
+        return rows;
+    }
     ggml_tensor * order = ggml_argsort(ctx, ggml_cast(ctx, rows, GGML_TYPE_F32), GGML_SORT_ORDER_ASC);
 
     return ggml_reshape_2d(ctx, ggml_get_rows(ctx, ggml_reshape_3d(ctx, rows, 1, n_top, n_tokens), order), n_top, n_tokens);
@@ -3669,6 +3681,13 @@ static void build_attn_scale_kv_inputs(
     }
 }
 
+// LLAMA_TOP_K_ROWS_MIN_KV=N: ubatches of any size read only the selected rows of a cache of at least N cells
+static int64_t top_k_rows_min_kv() {
+    static const char * env = getenv("LLAMA_TOP_K_ROWS_MIN_KV");
+    static const int64_t n = env != nullptr ? atoll(env) : INT64_MAX;
+    return n > 0 ? n : INT64_MAX;
+}
+
 ggml_tensor * llm_graph_context::build_attn(
         llm_graph_input_attn_kv * inp,
         ggml_tensor * wo,
@@ -3735,7 +3754,16 @@ ggml_tensor * llm_graph_context::build_attn(
                 k->ne[3] == 1 && llama_kv_cache::tensor_in_file(k) && llama_kv_cache::tensor_in_file(v) &&
                 mask->ne[0] == k->ne[2] && mask->ne[1] == n_tokens && n_top*n_tokens < k->ne[2];
 
-            if (gather_host_kv) {
+            // a few tokens: read the selected rows only, instead of a scan of the mask and the cache
+            // LLAMA_TOP_K_ROWS=0 keeps the scan
+            static const char * env_rows = getenv("LLAMA_TOP_K_ROWS");
+            const bool top_k_rows =
+                cparams.flash_attn && !gather_host_kv && (env_rows == nullptr || atoi(env_rows) != 0) &&
+                k->ne[3] == 1 && kv_rows == nullptr && mask->ne[0] == k->ne[2] && mask->ne[1] == n_tokens &&
+                // each token reads its own rows: with many tokens the scan is shared, but it still gets slower with the size of the cache
+                (2*n_top*n_tokens < k->ne[2] || k->ne[2] >= top_k_rows_min_kv());
+
+            if (gather_host_kv || top_k_rows) {
                 kv_rows = build_rows_in_cell_order(ctx0, top_k, n_tokens);
                 ggml_tensor * sel_mask = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, mask, 1, mask->ne[0], n_tokens), kv_rows);
                 mask = ggml_cast(ctx0, ggml_reshape_4d(ctx0, sel_mask, n_top, 1, 1, n_tokens), GGML_TYPE_F16);

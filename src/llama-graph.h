@@ -1134,6 +1134,9 @@ struct llm_graph_amax_src1 {
     ggml_tensor * scale_s; // scale to undo on the matmul result, or nullptr
 };
 
+// the cells [n_top, n_tokens] of a ggml_top_k in ascending order
+ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * top_k, int64_t n_tokens);
+
 struct llm_graph_context {
     const llama_model & model;
 
@@ -1192,6 +1195,9 @@ struct llm_graph_context {
     const llama_weight_scales * w_scales;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
+
+    // build_moe_ffn calls this before it reads the result of the experts
+    std::function<void()> moe_overlap;
 
     const llm_graph_cb & cb_func;
 

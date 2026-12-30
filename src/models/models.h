@@ -1782,10 +1782,21 @@ struct llama_model_nemochonk : public llama_model_base {
         ggml_tensor * build_trunk(llm_graph_input_mem_hybrid * inp);
         ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp);
         ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
-        ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
+        ggml_tensor * build_routed(ggml_tensor * routed, int il);
+        ggml_tensor * build_shared(ggml_tensor * x, int il);
+        ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * latent, int il);
         // the cells picked by the indexer, nullptr while the whole cache fits in top_k
+        ggml_tensor * mask_dev = nullptr;
+        ggml_tensor * cell_order = nullptr;
+        ggml_tensor * build_cell_mask(int64_t t0, int64_t n) const;
+        int64_t attn_chunk = 0;
+        void build_mask_dev(llm_graph_input_mem_hybrid * inp);
+        std::pair<ggml_tensor *, ggml_tensor *> build_indexer_query(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
+        ggml_tensor * build_fused(const char * id, int64_t ne0, int64_t ne1, ggml_tensor ** args, int n_args, const ggml_tensor * w) const;
+        ggml_tensor * build_hc_read(ggml_tensor * streams, ggml_tensor * weights, ggml_tensor * norm) const;
+        ggml_tensor * build_hc_write(ggml_tensor * streams, ggml_tensor * mix, ggml_tensor * weights, ggml_tensor * update) const;
     };
 };
 

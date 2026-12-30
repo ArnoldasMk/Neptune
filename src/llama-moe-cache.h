@@ -34,6 +34,12 @@ struct llama_moe_cache_lookup {
     // [n_expert_used, n_tokens] misses of a lookup within the graph that the cache computes from the host experts while the graph runs,
     // -1 for the other experts, or nullptr
     ggml_tensor * host_ids = nullptr;
+
+    // a large ubatch: all experts of the layer are copied to the place of the cache while the graph computes, slots are the selected experts
+    bool stream = false;
+
+    // nodes that build_experts adds after the call of the host: the copies of the missing experts, and the update of the cache
+    ggml_tensor * deferred[2] = {};
 };
 
 // builds the experts selected by mm_ids up to the down projection, from the MoE cache if cached: [n_embd, n_expert_used, n_tokens]
@@ -67,6 +73,15 @@ public:
 
     // the experts of w in the caches of all devices
     std::vector<ggml_tensor *> get_experts_all(const ggml_tensor * w) const;
+
+    // large ubatches of a draft context stream their experts through the cache of the target, if this one has no room for all experts of a layer
+    void stream_share(llama_moe_cache & parent);
+
+    // true while build_experts builds the experts of a layer that streams them, see llama_moe_cache_lookup::stream
+    bool streaming() const;
+
+    // the MUL_MAT_ID with the experts w that are copied to the device while the graph computes
+    ggml_tensor * build_stream_mul_mat_id(const llm_graph_context & g, const ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids, int32_t il) const;
 
     // a matmul that reads the cached experts of w runs on the device of the cache
     // unlike weights, the banks in a compute buffer do not keep the matmul on their device

@@ -10,6 +10,45 @@
 
 
 // GGML_OP_UNARY
+// GGML_TOP_K_ORDERED: ascending indices, of equal values the first ones, so all backends give the same
+struct test_top_k_ordered : public test_case {
+    test_group group(ggml_tensor *) override { return TEST_GROUP_OTHER; }
+
+    const std::array<int64_t, 4> ne;
+    const int  k;
+    const bool ties;
+
+    std::string vars() override { return VARS_TO_STR3(ne, k, ties); }
+
+    test_top_k_ordered(std::array<int64_t, 4> ne, int k, bool ties = false) : ne(ne), k(k), ties(ties) {}
+
+    double max_err() override { return 0.0; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data());
+        ggml_set_name(a, "a");
+        ggml_tensor * out = ggml_top_k(ctx, a, k);
+        ggml_top_k_set_ordered(out);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        std::default_random_engine rng(42);
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type != GGML_TYPE_F32 || strcmp(t->name, "a") != 0) {
+                continue;
+            }
+            std::vector<float> data(ggml_nelements(t));
+            for (size_t i = 0; i < data.size(); i++) {
+                // some masked values, both signs
+                data[i] = i % 7 == 3 && data.size() > 5000 ? -INFINITY : ties ? float(int(rng() % 100) - 50) : float(int(rng() % 2000000) - 1000000)/1024.0f;
+            }
+            ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
+        }
+    }
+};
+
 struct test_unary : public test_case {
     const ggml_unary_op op;
     const ggml_type type;
@@ -4718,6 +4757,14 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         test_cases.emplace_back(new test_argsort(GGML_TYPE_F32, {2048, 512, 1, 1}, order)); // test CUDA dispatching to radix sort for nrows > = 1 in graph mode
     }
 
+    for (bool ties : {false, true}) {
+        for (int k : {1, 100, 2048}) {
+            for (int64_t n : {2048, 4096, 4097, 33333, 120064, 131072, 1000000}) {
+                test_cases.emplace_back(new test_top_k_ordered({n, 1, 1, 1}, k, ties));
+                test_cases.emplace_back(new test_top_k_ordered({n, 3, 1, 1}, k, ties));
+            }
+        }
+    }
     for (int n = 1; n < 5; ++n) {
         for (int k = 1; k <= n; ++k) {
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {n, 2, 1, 3}, k, true));
@@ -4738,6 +4785,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     for (int k : {4, 8, 16, 32}) {
         for (int nrows : {1, 8, 16}) {
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {202048, nrows, 1, 1}, k));
+            test_cases.emplace_back(new test_top_k_ordered({202048, nrows, 1, 1}, k));
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {151936, nrows, 1, 1}, k));
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {8192,   nrows, 1, 1}, k));
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {8193,   nrows, 1, 1}, k));

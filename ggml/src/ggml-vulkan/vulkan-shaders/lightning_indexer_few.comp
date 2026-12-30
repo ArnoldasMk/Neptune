@@ -1,0 +1,94 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_shader_16bit_storage : require
+#ifdef FLOAT16
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
+
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+
+#include "types.glsl"
+#include "fa_types.glsl"
+
+layout(constant_id = 0) const uint FaTypeK = GGML_TYPE_F32;
+
+// lightning_indexer.comp for a few tokens and 4 heads: each invocation scores one key for one token
+// The keys are read as words: byte loads and staging in shared memory cost more than the products
+#define HEAD_SIZE 128
+#define N_HEADS   4
+#define N_WORDS   (FaTypeK == GGML_TYPE_Q8_0 ? 34 : 64)
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) restrict readonly buffer QBuf { vec4 q[]; };
+layout(binding = 1) restrict readonly buffer KBuf { uint k[]; };
+layout(binding = 2) restrict readonly buffer WBuf { float weights[]; };
+layout(binding = 3) restrict readonly buffer MBuf { float16_t mask[]; };
+layout(binding = 4) restrict writeonly buffer DstBuf { float dst[]; };
+
+layout(push_constant) uniform PushConstants {
+    uint n_kv;
+    uint n_heads;
+    uint n_tokens;
+    uint n_masks;
+    uint q_nb1;
+    uint q_nb2;
+    uint q_nb3;
+    uint k_nb2;
+    uint k_nb3;
+    uint w_nb1;
+    uint w_nb3;
+    uint m_nb1;
+    uint m_nb3;
+    uint d_nb1;
+    uint d_nb3;
+};
+
+void main() {
+    const uint ik = gl_GlobalInvocationID.x;
+    const uint t  = gl_WorkGroupID.y;
+    const uint s  = gl_WorkGroupID.z;
+
+    if (ik >= n_kv) {
+        return;
+    }
+
+    const uint k_offset = (ik * k_nb2 + s * k_nb3) / 4;
+    uint kw[64];
+    [[unroll]] for (uint i = 0; i < N_WORDS; ++i) {
+        kw[i] = k[k_offset + i];
+    }
+
+    float qk[N_HEADS] = { 0.0, 0.0, 0.0, 0.0 };
+
+    [[unroll]] for (uint c4 = 0; c4 < HEAD_SIZE / 4; ++c4) {
+        FLOAT_TYPEV4 kv;
+        if (FaTypeK == GGML_TYPE_Q8_0) {
+            // a block has 2 bytes of scale and 32 values, so every second block starts in the middle of a word
+            const uint b     = c4 / 8;
+            const uint byte0 = b * 34;
+            const uint w0    = byte0 / 4;
+            const uint wq    = (byte0 + 2) / 4 + c4 % 8;
+            const uint bits  = b % 2 == 0 ? (kw[wq] >> 16) | (kw[wq + 1] << 16) : kw[wq];
+            const FLOAT_TYPE d = FLOAT_TYPE(unpackHalf2x16(b % 2 == 0 ? kw[w0] : kw[w0] >> 16).x);
+            const ivec4 v = ivec4(bitfieldExtract(int(bits), 0, 8), bitfieldExtract(int(bits), 8, 8), bitfieldExtract(int(bits), 16, 8), int(bits) >> 24);
+            kv = d * FLOAT_TYPEV4(v);
+        } else {
+            kv = FLOAT_TYPEV4(unpackHalf2x16(kw[c4 * 2]), unpackHalf2x16(kw[c4 * 2 + 1]));
+        }
+
+        [[unroll]] for (uint h = 0; h < N_HEADS; ++h) {
+            // the address is the same for the whole workgroup
+            const FLOAT_TYPEV4 qv = FLOAT_TYPEV4(q[(h * q_nb1 + t * q_nb2 + s * q_nb3) / 4 + c4]);
+            qk[h] += float(dot(kv, qv));
+        }
+    }
+
+    float score = 0.0;
+    [[unroll]] for (uint h = 0; h < N_HEADS; ++h) {
+        score += max(qk[h], 0.0) * weights[h + t * w_nb1 + s * w_nb3];
+    }
+
+    dst[ik + t * d_nb1 + s * d_nb3] = score + float(mask[ik + t * m_nb1 + (s % n_masks) * m_nb3]);
+}

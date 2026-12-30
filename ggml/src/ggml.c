@@ -5531,6 +5531,11 @@ struct ggml_tensor * ggml_top_k(
     return result;
 }
 
+void ggml_top_k_set_ordered(struct ggml_tensor * a) {
+    GGML_ASSERT(a->op == GGML_OP_TOP_K);
+    ggml_set_op_params_i32(a, 0, GGML_TOP_K_ORDERED);
+}
+
 // ggml_arange
 
 struct ggml_tensor * ggml_arange(

@@ -606,6 +606,7 @@ static constexpr uint32_t num_argsort_pipelines = 11;
 static constexpr uint32_t num_topk_moe_pipelines = 10;
 
 static constexpr uint32_t num_topk_pipelines = 11;
+#define VK_TOPK_ORDERED_MAX_ROWS 8
 
 // top_k_rows: the workgroup size, and the most picks per row that the ungrouped path ranks in shared memory
 static constexpr uint32_t vk_top_k_rows_wg      = 256;
@@ -864,6 +865,7 @@ struct vk_device_struct {
     bool buffer_device_address;
     bool vulkan_memory_model;
     bool shader_clock;
+    bool coherent_memory; // VK_AMD_device_coherent_memory: host memory that the device does not cache
 
     bool add_rms_fusion;
     uint32_t partials_binding_alignment;
@@ -1156,6 +1158,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_rwkv_wkv7_f32;
     vk_pipeline pipeline_gated_linear_attn_f32;
     vk_pipeline pipeline_lightning_indexer_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_lightning_indexer_few_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_topk_ordered_f32;
     // [size_idx][kda][replay] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
     vk_pipeline pipeline_gated_delta_net[4][2][2];
     vk_pipeline pipeline_gated_delta_net_cm[2];
@@ -1199,6 +1203,21 @@ struct vk_device_struct {
     std::map<vk_xe_fa_pipeline_state, vk_pipeline> pipeline_xe_fa_prefill;
     vk_pipeline pipeline_count_experts;
     vk_pipeline pipeline_count_experts_bf16;
+
+    // the internal ops of the MoE expert cache
+    vk_pipeline pipeline_cache_assign;
+    vk_pipeline pipeline_cache_book;
+    vk_pipeline pipeline_cache_fill_v4;
+    vk_pipeline pipeline_cache_fill_u32;
+    vk_pipeline pipeline_gdp_step;
+    vk_pipeline pipeline_cell_mask;
+    vk_pipeline pipeline_cell_mask_prefix;
+    vk_pipeline pipeline_hc_read;
+    vk_pipeline pipeline_hc_write;
+    vk_pipeline pipeline_host_call;
+    vk_pipeline pipeline_host_wait;
+    vk_pipeline pipeline_host_add_v4;
+    vk_pipeline pipeline_host_add_f32;
 
     // [2] is for whether to take n_experts from spec constant (0) or push constant (1)
     vk_pipeline pipeline_topk_moe[num_topk_moe_pipelines][2];
@@ -1324,6 +1343,8 @@ typedef std::vector<vk_submission> vk_sequence;
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE 0x10
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_VEC 0x20
 #define MAT_VEC_FUSION_FLAGS_WEIGHT_SCALE_2D 0x40
+// Neptune: MUL_MAT_ID computes the slots with an id of -1 too, and zeroes the result, as before
+#define MAT_VEC_FUSION_FLAGS_NO_SKIP 0x80
 
 struct vk_staging_memcpy {
     vk_staging_memcpy(void * _dst, const void * _src, size_t _n) : dst(_dst), src(_src), n(_n) {}
@@ -1369,11 +1390,18 @@ struct vk_context_struct {
     std::vector<std::string> debug_labels;
 
     vk_command_pool * p {};
+
+    int timeline_idx = -1; // GGML_VK_TIMELINE
 };
 
 typedef std::shared_ptr<vk_context_struct> vk_context;
 
 typedef std::weak_ptr<vk_context_struct> vk_context_ref;
+
+// GGML_VK_TIMELINE=FILE: writes the times of each submission (record, submit, start and end on the device) and of each host call
+void ggml_vk_timeline_mark(const char * what);
+void ggml_vk_timeline_flush(const vk_device & device, uint64_t wait_ns);
+bool ggml_vk_timeline_enabled();
 
 struct ggml_vk_garbage_collector {
     std::vector<vk_semaphore> tl_semaphores;
@@ -1570,6 +1598,17 @@ struct ggml_backend_vk_context {
     std::vector<const ggml_tensor *> unsynced_nodes_read;
     // The unsynced_nodes_written from expensive dispatches, which generated epilogues avoid reading.
     std::vector<const ggml_tensor *> unsynced_nodes_written_expensive;
+    // the copies of ggml_internal_cache_fill since the last sync: a node that takes the result of one of them follows it
+    std::vector<const ggml_tensor *> unsynced_cache_fills;
+
+    // ggml_internal_host_call: a thread of the backend waits for the commands up to the call and calls the function,
+    // while this thread records and submits the commands that follow. The commands from the first node that takes
+    // the result of the call on are submitted when the function has returned
+    struct vk_host_caller * host_caller = nullptr;
+    struct vk_stream * stream = nullptr; // see ggml_internal_stream_acquire
+    bool host_call_pending  = false; // a call was posted and is not joined yet
+    bool host_call_gated    = false; // the commands recorded since the last submit follow the result of a call
+    int64_t host_call_gate  = 0;     // number of calls that must be served before these commands are submitted
     // Track which prealloc buffers have pending reads that need to be synchronized.
     // These are checked before writing to the buffer (and call ggml_vk_sync_buffers if set),
     // and set to true after the buffer contents are consumed.

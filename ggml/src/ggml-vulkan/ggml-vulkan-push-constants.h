@@ -750,6 +750,15 @@ struct vk_op_topk_radix_push_constants {
     uint32_t n_stream; // QSA only
 };
 
+struct vk_op_topk_ordered_push_constants {
+    uint32_t ncols;
+    uint32_t k;
+    uint32_t nrows;
+    uint32_t stage;
+    uint32_t n_wg;
+    uint32_t chunk;
+};
+
 struct vk_op_im2col_push_constants {
     uint64_t dst_addr;
     uint32_t batch_offset; uint32_t offset_delta;
@@ -1404,3 +1413,106 @@ static vk_op_binary_push_constants ggml_vk_rms_norm_push_constants(
         eps, 0.0f, (int32_t)num_partials,
     };
 }
+
+// see cache_assign.comp, cache_fill.comp and cache_book.comp, the addresses are buffer device addresses
+struct vk_op_cache_assign_push_constants {
+    uint64_t ids;
+    uint64_t dst;
+    uint64_t map;
+    uint64_t lru;
+    uint64_t crf;
+    uint64_t last_use;
+    uint64_t clock;
+    uint64_t decay;
+    uint64_t carry;
+    int32_t  layer;
+    int32_t  n_slots;
+    int32_t  n_expert;
+    int32_t  n_class;
+    int32_t  n_decay;
+    int32_t  n_ids;
+    int32_t  n_tokens;
+    int32_t  share_q;
+    int32_t  n_zero;
+};
+
+struct vk_op_cache_book_push_constants {
+    uint64_t lru;
+    uint64_t crf;
+    uint64_t last_use;
+    uint64_t clock;
+    uint64_t decay;
+    int32_t  layer;
+    int32_t  n_slots;
+    int32_t  n_expert;
+    int32_t  n_layer;
+    int32_t  n_class;
+    int32_t  n_decay;
+};
+
+struct vk_op_cache_fill_push_constants {
+    uint64_t fills;
+    uint64_t host;
+    uint64_t rows;
+    uint64_t row_size;
+    uint32_t n;
+    uint32_t n_unit;
+};
+
+// see host_call.comp and host_add.comp, the addresses are buffer device addresses
+struct vk_op_host_call_push_constants {
+    uint64_t src[4];
+    uint64_t host;
+    uint64_t dst;
+    uint32_t n_unit[4];
+    uint32_t n_args;
+};
+
+// see gdp_step.comp, hc_read.comp and hc_write.comp
+struct vk_op_gdp_step_push_constants {
+    uint64_t src[10]; // q, k, v, beta, decay, gate, conv, conv_s, state, norm
+    uint64_t dst;
+    uint32_t H;
+    float    eps;
+    float    scale;
+};
+
+struct vk_op_cell_mask_push_constants {
+    uint64_t first;
+    uint64_t dst;
+    uint32_t n_kv;
+    int32_t  t0;
+};
+
+struct vk_op_hc_read_push_constants {
+    uint64_t streams;
+    uint64_t weights;
+    uint64_t norm;
+    uint64_t dst;
+    uint32_t n_embd;
+    float    eps;
+};
+
+struct vk_op_hc_write_push_constants {
+    uint64_t streams;
+    uint64_t mix;
+    uint64_t weights;
+    uint64_t update;
+    uint64_t dst;
+    uint32_t n;
+};
+
+struct vk_op_host_wait_push_constants {
+    uint64_t sync_addr;
+    uint64_t max_ticks;
+    uint32_t want;
+    uint32_t max_iter;
+};
+
+struct vk_op_host_add_push_constants {
+    uint64_t ticket;
+    uint64_t rows;
+    uint64_t host;
+    uint64_t dst;
+    uint32_t n_unit;
+};

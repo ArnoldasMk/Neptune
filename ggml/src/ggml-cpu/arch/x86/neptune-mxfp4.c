@@ -1,0 +1,427 @@
+// Neptune: MUL_MAT_ID of MXFP4 experts for CPUs whose 256-bit operations are two 128-bit ones (Zen, Zen+).
+//
+// The stock path calls ggml_vec_dot_mxfp4_q8_0 once per row. On a Threadripper 2990WX it runs at 54 GB/s of weights on 16 cores
+// when they are in the caches, the RAM delivers 41 GB/s of scattered experts, but both together reach 22 GB/s: the code waits for
+// a load, then computes, then waits again. This version overlaps the two with software prefetches that also cross the end of a
+// page and of an expert, where the hardware prefetchers stop.
+//
+// Arithmetic: with w' = w + 12 (0..24, unsigned) the products need no sign handling:
+//   sum(w*y) = sum(w'*y) - 12*sum(y)
+// sum(y) of a block of the activations is the same for all rows, it is computed once. All sums within a block are exact integers,
+// as in the stock kernel. Only the order in which the blocks are added in fp32 differs.
+//
+// GGML_NEPTUNE_MXFP4=0 switches this path off, GGML_NEPTUNE_PREFETCH=N sets the prefetch distance in bytes (0: no prefetch).
+
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
+#include "neptune.h"
+
+#if defined(__AVX2__) && defined(__FMA__)
+
+#define GGML_COMMON_DECL_C
+#include "ggml-common.h"
+#include "ggml-cpu-impl.h"
+#include "ggml-impl.h"
+#include "quants.h"
+#include "simd-mappings.h"
+
+#include <immintrin.h>
+#include <math.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define NEPTUNE_MAX_BLOCKS 512 // columns of the experts / 32
+
+// -1: not read from the environment yet
+static atomic_int g_enabled  = -1;
+static atomic_int g_prefetch = -1;
+
+void ggml_neptune_mxfp4_set(int enabled, int prefetch) {
+    atomic_store(&g_enabled, enabled);
+    atomic_store(&g_prefetch, prefetch);
+}
+
+static int neptune_env(atomic_int * v, const char * name, int def) {
+    int res = atomic_load_explicit(v, memory_order_relaxed);
+    if (res < 0) {
+        const char * e = getenv(name);
+        res = e != NULL ? atoi(e) : def;
+        res = res < 0 ? 0 : res;
+        atomic_store_explicit(v, res, memory_order_relaxed);
+    }
+    return res;
+}
+
+bool ggml_neptune_mxfp4_supported(const struct ggml_tensor * src0, const struct ggml_tensor * dst) {
+    return src0->type == GGML_TYPE_MXFP4 && dst->type == GGML_TYPE_F32 &&
+        src0->ne[0] % (4*QK_MXFP4) == 0 && src0->ne[0]/QK_MXFP4 <= NEPTUNE_MAX_BLOCKS &&
+        neptune_env(&g_enabled, "GGML_NEPTUNE_MXFP4", 1) != 0;
+}
+
+// a column of activations, split by use
+struct neptune_col {
+    _Alignas(32) int8_t q[NEPTUNE_MAX_BLOCKS*QK8_0]; // the values
+    float   d  [NEPTUNE_MAX_BLOCKS];       // the scale of each block
+    int32_t off[NEPTUNE_MAX_BLOCKS];       // 12*sum of the values of each block
+};
+
+static void neptune_col_init(struct neptune_col * c, const block_q8_0 * y, int nb) {
+    const __m128i one8  = _mm_set1_epi8(1);
+    const __m128i one16 = _mm_set1_epi16(1);
+    for (int b = 0; b < nb; b++) {
+        const __m128i lo = _mm_loadu_si128((const __m128i *) y[b].qs);
+        const __m128i hi = _mm_loadu_si128((const __m128i *) (y[b].qs + 16));
+        _mm_store_si128((__m128i *) (c->q + b*QK8_0),      lo);
+        _mm_store_si128((__m128i *) (c->q + b*QK8_0 + 16), hi);
+        __m128i s = _mm_madd_epi16(_mm_add_epi16(_mm_maddubs_epi16(one8, lo), _mm_maddubs_epi16(one8, hi)), one16);
+        s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4e));
+        s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xb1));
+        c->off[b] = 12*_mm_cvtsi128_si32(s);
+        c->d  [b] = GGML_CPU_FP16_TO_FP32(y[b].d);
+    }
+}
+
+// maddubs of the 32 weights at p with the 32 values at q, both halves added: at most 4*24*128 = 12288 in each of the 8 results
+static inline __m128i neptune_block(const uint8_t * p, const int8_t * q, __m128i lut, __m128i m4) {
+    const __m128i w = _mm_loadu_si128((const __m128i *) (p + 1));
+    const __m128i l = _mm_shuffle_epi8(lut, _mm_and_si128(w, m4));
+    const __m128i h = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(w, 4), m4));
+    return _mm_add_epi16(_mm_maddubs_epi16(l, _mm_load_si128((const __m128i *) q)), _mm_maddubs_epi16(h, _mm_load_si128((const __m128i *) (q + 16))));
+}
+
+// one row; pf is the memory to prefetch meanwhile, of the size of a row, or NULL
+static inline float neptune_dot(const uint8_t * p, const struct neptune_col * c, int nb, const char * pf) {
+    const __m128i lut   = _mm_setr_epi8(12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0); // kvalues_mxfp4 + 12
+    const __m128i m4    = _mm_set1_epi8(0x0f);
+    const __m128i one16 = _mm_set1_epi16(1);
+    const __m128i one8  = _mm_set1_epi8(1);
+
+    __m128 acc = _mm_setzero_ps();
+    for (int b = 0; b < nb; b += 4, p += 4*sizeof(block_mxfp4)) {
+        if (pf != NULL) {
+            _mm_prefetch(pf, _MM_HINT_T0); // 68 bytes a step: one line in 16 is left to the hardware
+            pf += 4*sizeof(block_mxfp4);
+        }
+        const int8_t * q = c->q + b*QK8_0;
+        const __m128i b0 = neptune_block(p,      q,      lut, m4);
+        const __m128i b1 = neptune_block(p + 17, q + 32, lut, m4);
+        const __m128i b2 = neptune_block(p + 34, q + 64, lut, m4);
+        const __m128i b3 = neptune_block(p + 51, q + 96, lut, m4);
+        // the sum of each block: hadd adds two of the values above (24576 at most), then in 32 bits
+        const __m128i s01 = _mm_madd_epi16(_mm_hadd_epi16(b0, b1), one16);
+        const __m128i s23 = _mm_madd_epi16(_mm_hadd_epi16(b2, b3), one16);
+        const __m128i s   = _mm_sub_epi32(_mm_hadd_epi32(s01, s23), _mm_loadu_si128((const __m128i *) (c->off + b)));
+        // the scales of the weights: half of 2^(e - 127), the tiny ones (e < 2) become 0
+        const uint32_t e  = (uint32_t) p[0] | (uint32_t) p[17] << 8 | (uint32_t) p[34] << 16 | (uint32_t) p[51] << 24;
+        const __m128i  ev = _mm_slli_epi32(_mm_cvtepu8_epi32(_mm_subs_epu8(_mm_cvtsi32_si128((int) e), one8)), 23);
+        acc = _mm_fmadd_ps(_mm_mul_ps(_mm_cvtepi32_ps(s), _mm_castsi128_ps(ev)), _mm_loadu_ps(c->d + b), acc);
+    }
+    acc = _mm_add_ps(acc, _mm_movehl_ps(acc, acc));
+    acc = _mm_add_ss(acc, _mm_shuffle_ps(acc, acc, 1));
+    return _mm_cvtss_f32(acc);
+}
+
+void ggml_neptune_mxfp4_mul_mat_id(int ith, int nth, struct ggml_tensor * dst, const char * src1_q8, size_t nb1, size_t nb2,
+        const int64_t * row_counts, const struct ggml_neptune_row * rows, int64_t rows_stride) {
+    const struct ggml_tensor * src0 = dst->src[0];
+
+    const int64_t n_as = src0->ne[2];
+    const int64_t nr   = src0->ne[1];
+    const int     nb   = (int) (src0->ne[0]/QK_MXFP4);
+    const size_t  rs   = src0->nb[1];
+    const int     dist = neptune_env(&g_prefetch, "GGML_NEPTUNE_PREFETCH", 2048);
+    // rows to prefetch ahead
+    const int64_t ahead = dist > 0 ? (dist + (int64_t) rs - 1)/(int64_t) rs : 0;
+
+    // each thread has the same rows in all experts, in one piece
+    const int64_t r0 = nr*ith/nth;
+    const int64_t r1 = nr*(ith + 1)/nth;
+    if (r0 == r1) {
+        return;
+    }
+
+    struct neptune_col col;
+
+    int64_t a = 0;
+    while (a < n_as && row_counts[a] == 0) {
+        a++;
+    }
+    if (a < n_as && dist > 0) {
+        // the first lines of the first expert
+        const char * p = (const char *) src0->data + a*src0->nb[2] + r0*rs;
+        for (int64_t o = 0; o < dist && o < (int64_t) ((r1 - r0)*rs); o += 64) {
+            _mm_prefetch(p + o, _MM_HINT_T0);
+        }
+    }
+    while (a < n_as) {
+        int64_t next = a + 1;
+        while (next < n_as && row_counts[next] == 0) {
+            next++;
+        }
+        const char * w  = (const char *) src0->data + a*src0->nb[2];
+        const char * wn = next < n_as ? (const char *) src0->data + next*src0->nb[2] : NULL;
+        const int64_t n_cols = row_counts[a];
+
+        // several tokens: blocks of rows that stay in L1 while they are used by all of them
+        const int64_t step = n_cols == 1 ? r1 - r0 : MAX(1, 8192/(int64_t) rs);
+        for (int64_t rb = r0; rb < r1; rb += step) {
+            const int64_t re = MIN(rb + step, r1);
+            for (int64_t ic = 0; ic < n_cols; ic++) {
+                const struct ggml_neptune_row m = rows[a*rows_stride + ic];
+                const block_q8_0 * y = (const block_q8_0 *) (src1_q8 + (m.i1 % dst->src[1]->ne[1])*nb1 + m.i2*nb2);
+                neptune_col_init(&col, y, nb);
+                float * out = (float *) ((char *) dst->data + m.i1*dst->nb[1] + m.i2*dst->nb[2]);
+                for (int64_t r = rb; r < re; r++) {
+                    const char * pf = NULL;
+                    if (ahead > 0 && ic == 0) {
+                        // past the last row of this thread come its first rows of the next expert
+                        const int64_t rp = r + ahead;
+                        pf = rp < r1 ? w + rp*rs : wn != NULL && rp - r1 < r1 - r0 ? wn + (r0 + rp - r1)*rs : NULL;
+                    }
+                    out[r] = neptune_dot((const uint8_t *) w + r*rs, &col, nb, pf);
+                }
+            }
+        }
+        a = next;
+    }
+}
+
+// the expert chain of a few tokens
+
+// pieces of about 50 KB: small enough to balance the threads, large enough for the prefetch to pay
+#define NEPTUNE_UP_PIECE   128 // rows, a multiple of 32
+#define NEPTUNE_DOWN_PIECE 24
+
+struct neptune_counter {
+    _Alignas(64) atomic_int v;
+};
+
+struct ggml_neptune_moe {
+    struct neptune_counter next_up  [GGML_NEPTUNE_MAX_NODES];
+    struct neptune_counter next_down[GGML_NEPTUNE_MAX_NODES];
+    struct neptune_counter left_up; // pieces that are not finished
+
+    const struct ggml_neptune_moe_layer * l;
+    float * out;
+    int n_used;                        // experts of a token
+    int n;                             // different experts to compute
+    int id   [GGML_NEPTUNE_MAX_USED];  // the expert
+    int n_col[GGML_NEPTUNE_MAX_USED];  // tokens that use it
+    int slot [GGML_NEPTUNE_MAX_USED][GGML_NEPTUNE_MAX_TOKENS]; // its rows of the result
+
+    int  n_nodes;
+    bool pin;
+    char cpus[GGML_NEPTUNE_MAX_NODES][128];
+
+    struct neptune_col x[GGML_NEPTUNE_MAX_TOKENS];
+    struct neptune_col h[GGML_NEPTUNE_MAX_USED]; // by row of the result
+};
+
+struct ggml_neptune_moe * ggml_neptune_moe_new(int n_nodes, const void * node_cpus) {
+    if (n_nodes < 1 || n_nodes > GGML_NEPTUNE_MAX_NODES) {
+        return NULL;
+    }
+    struct ggml_neptune_moe * m = ggml_aligned_malloc(sizeof(struct ggml_neptune_moe));
+    if (m == NULL) {
+        return NULL;
+    }
+    memset(m, 0, sizeof(*m));
+    m->n_nodes = n_nodes;
+    if (node_cpus != NULL) {
+        m->pin = true;
+        memcpy(m->cpus, node_cpus, (size_t) n_nodes*128);
+    }
+    return m;
+}
+
+void ggml_neptune_moe_free(struct ggml_neptune_moe * m) {
+    if (m != NULL) {
+        ggml_aligned_free(m, sizeof(struct ggml_neptune_moe));
+    }
+}
+
+void ggml_neptune_moe_begin(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const float * x, const int32_t * ids, int n_used, int n_tokens, float * out) {
+    GGML_ASSERT(n_tokens >= 1 && n_tokens <= GGML_NEPTUNE_MAX_TOKENS && n_used*n_tokens <= GGML_NEPTUNE_MAX_USED && l->n_nodes == m->n_nodes);
+    GGML_ASSERT(l->n_in % 128 == 0 && l->n_ff % 128 == 0 && l->n_in/QK8_0 <= NEPTUNE_MAX_BLOCKS && l->n_ff/QK8_0 <= NEPTUNE_MAX_BLOCKS);
+
+    block_q8_0 q[NEPTUNE_MAX_BLOCKS];
+    for (int t = 0; t < n_tokens; t++) {
+        quantize_row_q8_0(x + (size_t) t*l->n_in, q, l->n_in);
+        neptune_col_init(&m->x[t], q, l->n_in/QK8_0);
+    }
+
+    m->l   = l;
+    m->out = out;
+    m->n   = 0;
+    m->n_used = n_used;
+    for (int i = 0; i < n_used*n_tokens; i++) {
+        if (ids[i] < 0) {
+            continue;
+        }
+        int k = 0;
+        while (k < m->n && m->id[k] != ids[i]) {
+            k++;
+        }
+        if (k == m->n) {
+            m->id   [k] = ids[i];
+            m->n_col[k] = 0;
+            m->n++;
+        }
+        m->slot[k][m->n_col[k]++] = i;
+    }
+    int pieces = 0;
+    for (int i = 0; i < l->n_nodes; i++) {
+        pieces += m->n*((l->up_row[i + 1] - l->up_row[i] + NEPTUNE_UP_PIECE - 1)/NEPTUNE_UP_PIECE);
+        atomic_store_explicit(&m->next_up[i].v,   0, memory_order_relaxed);
+        atomic_store_explicit(&m->next_down[i].v, 0, memory_order_relaxed);
+    }
+    atomic_store(&m->left_up.v, pieces);
+}
+
+// some rows of an expert on a node
+struct neptune_piece {
+    int k;    // index of the expert in the call, -1: no piece
+    int r0;   // rows of the whole expert
+    int r1;
+    const uint8_t * w; // weights of row r0
+};
+
+static struct neptune_piece neptune_take(struct ggml_neptune_moe * m, bool up, int node) {
+    const struct ggml_neptune_moe_layer * l = m->l;
+    const int    size = up ? NEPTUNE_UP_PIECE : NEPTUNE_DOWN_PIECE;
+    const size_t rs   = (size_t) (up ? l->n_in : l->n_ff)/QK_MXFP4*sizeof(block_mxfp4);
+    for (int j = 0; j < l->n_nodes; j++) {
+        const int   i    = (node + j) % l->n_nodes; // the own node first
+        const int * row  = up ? l->up_row : l->down_row;
+        const int   rows = row[i + 1] - row[i];
+        const int   per  = (rows + size - 1)/size;
+        atomic_int * next = up ? &m->next_up[i].v : &m->next_down[i].v;
+        if (per == 0 || atomic_load_explicit(next, memory_order_relaxed) >= m->n*per) {
+            continue;
+        }
+        const int c = atomic_fetch_add_explicit(next, 1, memory_order_relaxed);
+        if (c < m->n*per) {
+            const int k = c/per;
+            const int r = (c % per)*size;
+            const uint8_t * base = (up ? l->up[i] : l->down[i]) + ((size_t) m->id[k]*rows + r)*rs;
+            return (struct neptune_piece) { k, row[i] + r, row[i] + MIN(r + size, rows), base };
+        }
+    }
+    return (struct neptune_piece) { -1, 0, 0, NULL };
+}
+
+// the row to prefetch while row r of p is computed: ahead in the same piece, then in the next piece of this thread
+static inline const char * neptune_ahead(const struct neptune_piece * p, const struct neptune_piece * next, int r, int ahead, size_t rs) {
+    if (ahead == 0) {
+        return NULL;
+    }
+    const int rp = r + ahead;
+    if (rp < p->r1) {
+        return (const char *) p->w + (size_t) (rp - p->r0)*rs;
+    }
+    return next->k >= 0 && rp - p->r1 < next->r1 - next->r0 ? (const char *) next->w + (size_t) (rp - p->r1)*rs : NULL;
+}
+
+void ggml_neptune_moe_run(struct ggml_tensor * dst, int ith, int nth, void * userdata) {
+    struct ggml_neptune_moe * m = userdata;
+    const struct ggml_neptune_moe_layer * l = m->l;
+    GGML_UNUSED(dst);
+
+    const int node = ith*m->n_nodes/nth;
+#if defined(__linux__)
+    static _Thread_local int pinned = -1;
+    if (m->pin && pinned != node) {
+        sched_setaffinity(0, sizeof(m->cpus[node]), (const cpu_set_t *) m->cpus[node]);
+        pinned = node;
+    }
+#endif
+    const int dist = neptune_env(&g_prefetch, "GGML_NEPTUNE_PREFETCH", 2048);
+
+    {
+        const size_t rs    = (size_t) l->n_in/QK_MXFP4*sizeof(block_mxfp4);
+        const int    nb    = l->n_in/QK_MXFP4;
+        const int    ahead = (int) ((dist + rs - 1)/rs);
+        struct neptune_piece p = neptune_take(m, true, node);
+        while (p.k >= 0) {
+            const struct neptune_piece next = neptune_take(m, true, node);
+            const int n_col = m->n_col[p.k];
+            for (int r = p.r0; r < p.r1; r += QK8_0) {
+                float v[GGML_NEPTUNE_MAX_TOKENS][QK8_0];
+                for (int j = 0; j < QK8_0; j++) {
+                    // the row is in the cache for the tokens after the first
+                    for (int c = 0; c < n_col; c++) {
+                        const float u = neptune_dot(p.w + (size_t) (r + j - p.r0)*rs, &m->x[m->slot[p.k][c]/m->n_used], nb,
+                                c == 0 ? neptune_ahead(&p, &next, r + j, ahead, rs) : NULL);
+                        // relu(scale_out*tanh(scale_in*u))^2 in the order of the ggml ops, a negative u gives 0 in any case
+                        const float t = u > 0.0f ? tanhf(u*l->scale_in)*l->scale_out : 0.0f;
+                        v[c][j] = t*t;
+                    }
+                }
+                for (int c = 0; c < n_col; c++) {
+                    struct neptune_col * h = &m->h[m->slot[p.k][c]];
+                    block_q8_0 q;
+                    quantize_row_q8_0(v[c], &q, QK8_0);
+                    const int b = r/QK8_0;
+                    int sum = 0;
+                    for (int j = 0; j < QK8_0; j++) {
+                        h->q[b*QK8_0 + j] = q.qs[j];
+                        sum += q.qs[j];
+                    }
+                    h->off[b] = 12*sum;
+                    h->d  [b] = GGML_CPU_FP16_TO_FP32(q.d);
+                }
+            }
+            atomic_fetch_sub_explicit(&m->left_up.v, 1, memory_order_release);
+            p = next;
+        }
+    }
+
+    // down needs all rows of up
+    while (atomic_load_explicit(&m->left_up.v, memory_order_acquire) > 0) {
+        _mm_pause();
+    }
+
+    {
+        const size_t rs    = (size_t) l->n_ff/QK_MXFP4*sizeof(block_mxfp4);
+        const int    nb    = l->n_ff/QK_MXFP4;
+        const int    ahead = (int) ((dist + rs - 1)/rs);
+        struct neptune_piece p = neptune_take(m, false, node);
+        while (p.k >= 0) {
+            const struct neptune_piece next = neptune_take(m, false, node);
+            const int n_col = m->n_col[p.k];
+            for (int r = p.r0; r < p.r1; r++) {
+                for (int c = 0; c < n_col; c++) {
+                    const int s = m->slot[p.k][c];
+                    m->out[(size_t) s*l->n_in + r] = neptune_dot(p.w + (size_t) (r - p.r0)*rs, &m->h[s], nb, c == 0 ? neptune_ahead(&p, &next, r, ahead, rs) : NULL);
+                }
+            }
+            p = next;
+        }
+    }
+}
+
+#else
+
+void ggml_neptune_mxfp4_set(int enabled, int prefetch) { (void) enabled; (void) prefetch; }
+
+bool ggml_neptune_mxfp4_supported(const struct ggml_tensor * src0, const struct ggml_tensor * dst) { (void) src0; (void) dst; return false; }
+
+void ggml_neptune_mxfp4_mul_mat_id(int ith, int nth, struct ggml_tensor * dst, const char * src1_q8, size_t nb1, size_t nb2,
+        const int64_t * row_counts, const struct ggml_neptune_row * rows, int64_t rows_stride) {
+    (void) ith; (void) nth; (void) dst; (void) src1_q8; (void) nb1; (void) nb2; (void) row_counts; (void) rows; (void) rows_stride;
+}
+
+struct ggml_neptune_moe * ggml_neptune_moe_new(int n_nodes, const void * node_cpus) { (void) n_nodes; (void) node_cpus; return NULL; }
+void ggml_neptune_moe_free(struct ggml_neptune_moe * m) { (void) m; }
+void ggml_neptune_moe_begin(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const float * x, const int32_t * ids, int n_used, int n_tokens, float * out) {
+    (void) m; (void) l; (void) x; (void) ids; (void) n_used; (void) n_tokens; (void) out;
+}
+void ggml_neptune_moe_run(struct ggml_tensor * dst, int ith, int nth, void * userdata) { (void) dst; (void) ith; (void) nth; (void) userdata; }
+
+#endif

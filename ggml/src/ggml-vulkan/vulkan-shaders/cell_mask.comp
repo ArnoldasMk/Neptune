@@ -1,0 +1,38 @@
+#version 450
+
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// ggml_internal_cell_mask: rows of a causal F16 mask from one number per cell: the index of the first token that sees the cell
+// PREFIX: from the cell of token 0 only, each token sees the cells up to its own and the tokens have consecutive cells
+// Each invocation writes two cells
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(constant_id = 0) const uint PREFIX = 0;
+
+layout(buffer_reference, std430, buffer_reference_align = 8) restrict readonly  buffer I32X2 { ivec2 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly  buffer I32   { int   v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict writeonly buffer U32   { uint  v[]; };
+
+layout(push_constant) uniform parameter {
+    uint64_t first; // [n_kv]
+    uint64_t dst;   // [n_kv, n]
+    uint     n_kv;
+    int      t0;    // token of the first row
+} p;
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (2*i >= p.n_kv) {
+        return;
+    }
+    const int   t = p.t0 + int(gl_WorkGroupID.y);
+    ivec2 f;
+    if (PREFIX != 0) {
+        f = ivec2(2*i, 2*i + 1) - I32(p.first).v[0];
+    } else {
+        f = I32X2(p.first).v[i];
+    }
+    U32(p.dst).v[gl_WorkGroupID.y*(p.n_kv/2) + i] = (f.x <= t ? 0u : 0xFC00u) | (f.y <= t ? 0u : 0xFC000000u);
+}

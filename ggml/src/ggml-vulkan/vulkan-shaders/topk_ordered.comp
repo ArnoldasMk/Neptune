@@ -1,0 +1,189 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// The indices of the k largest values of a row, in ascending order. Radix select over many workgroups:
+// stages 0 to 3 count one digit of the values that match the digits found so far, stage 4 counts the selected values of each
+// workgroup, stage 5 writes them. Of equal values at the limit the first ones are taken.
+
+#define WG     256
+#define MAX_WG 32
+#define UNROLL 16
+
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) restrict readonly  buffer A { float data_a[]; };
+layout(binding = 1) restrict writeonly buffer D { int   data_d[]; };
+layout(binding = 2) buffer S { uint scratch[]; };
+
+layout(push_constant) uniform parameter {
+    uint ncols;
+    uint k;
+    uint nrows;
+    uint stage;
+    uint n_wg;  // workgroups per row
+    uint chunk; // values per workgroup, a multiple of WG
+};
+
+// per row: a histogram for each stage and workgroup, the digit and the rest of k after each stage, two counts per workgroup
+#define ROW_SIZE   (4*MAX_WG*WG + 8 + 2*MAX_WG)
+#define HISTO(s,w) (row*ROW_SIZE + ((s)*MAX_WG + (w))*WG)
+#define STATE(s)   (row*ROW_SIZE + 4*MAX_WG*WG + 2*(s))
+#define COUNT(w)   (row*ROW_SIZE + 4*MAX_WG*WG + 8 + 2*(w))
+
+shared uint histo[WG];
+shared uint sg_sum[WG];
+shared uint sh_digit;
+shared uint sh_rest;
+shared uint sh_gt;
+shared uint sh_eq;
+
+uint f2ui(float x) {
+    const uint y = floatBitsToUint(x);
+    return (y & 0x80000000u) != 0u ? ~y : y | 0x80000000u;
+}
+
+void main() {
+    // the order of the invocations in the subgroups
+    const uint tid = gl_SubgroupID*gl_SubgroupSize + gl_SubgroupInvocationID;
+    const uint wg  = gl_WorkGroupID.x;
+    const uint row = gl_WorkGroupID.y;
+
+    // the digit of the stage before: the bucket that holds the last selected value
+    uint prefix = 0;
+    uint rest   = k;
+    if (stage > 0) {
+        const uint last = min(stage, 4) - 1;
+        [[unroll]] for (uint s = 0; s < 4; ++s) {
+            if (s < last) {
+                prefix = (prefix << 8) | scratch[STATE(s)];
+                rest   = scratch[STATE(s) + 1];
+            }
+        }
+
+        const uint digit = 255 - tid; // from the largest
+        uint total = 0;
+        // unrolled, so that the reads do not wait for each other
+        [[unroll]] for (uint w = 0; w < MAX_WG; ++w) {
+            total += w < n_wg ? scratch[HISTO(last, w) + digit] : 0;
+        }
+        const uint above = subgroupExclusiveAdd(total);
+        const uint sum   = subgroupAdd(total);
+        if (subgroupElect()) {
+            sg_sum[gl_SubgroupID] = sum;
+        }
+        barrier();
+        uint before = above;
+        for (uint g = 0; g < gl_SubgroupID; ++g) {
+            before += sg_sum[g];
+        }
+        if (before < rest && rest <= before + total) {
+            sh_digit = digit;
+            sh_rest  = rest - before;
+        }
+        barrier();
+        prefix = (prefix << 8) | sh_digit;
+        rest   = sh_rest;
+        if (wg == 0 && tid == 0) {
+            scratch[STATE(last)]     = sh_digit;
+            scratch[STATE(last) + 1] = sh_rest;
+        }
+    }
+
+    const uint first = wg*chunk;
+    const uint end   = min(first + chunk, ncols);
+
+    if (stage < 4) {
+        histo[tid] = 0;
+        barrier();
+        const uint shift = 24 - 8*stage;
+        for (uint base = first + tid; base < end; base += UNROLL*WG) {
+            uint v[UNROLL];
+            [[unroll]] for (uint j = 0; j < UNROLL; ++j) {
+                v[j] = f2ui(data_a[row*ncols + min(base + j*WG, ncols - 1)]);
+            }
+            [[unroll]] for (uint j = 0; j < UNROLL; ++j) {
+                if (base + j*WG < end && (stage == 0 || (v[j] >> (shift + 8)) == prefix)) {
+                    atomicAdd(histo[(v[j] >> shift) & 255], 1);
+                }
+            }
+        }
+        barrier();
+        scratch[HISTO(stage, wg) + tid] = histo[tid];
+        return;
+    }
+
+    if (stage == 4) {
+        uint n_gt = 0;
+        uint n_eq = 0;
+        for (uint base = first + tid; base < end; base += UNROLL*WG) {
+            uint v[UNROLL];
+            [[unroll]] for (uint j = 0; j < UNROLL; ++j) {
+                v[j] = f2ui(data_a[row*ncols + min(base + j*WG, ncols - 1)]);
+            }
+            [[unroll]] for (uint j = 0; j < UNROLL; ++j) {
+                n_gt += base + j*WG < end && v[j] >  prefix ? 1 : 0;
+                n_eq += base + j*WG < end && v[j] == prefix ? 1 : 0;
+            }
+        }
+        if (tid == 0) {
+            sh_gt = 0;
+            sh_eq = 0;
+        }
+        barrier();
+        const uint gt = subgroupAdd(n_gt);
+        const uint eq = subgroupAdd(n_eq);
+        if (subgroupElect()) {
+            atomicAdd(sh_gt, gt);
+            atomicAdd(sh_eq, eq);
+        }
+        barrier();
+        if (tid == 0) {
+            scratch[COUNT(wg)]     = sh_gt;
+            scratch[COUNT(wg) + 1] = sh_eq;
+        }
+        return;
+    }
+
+    // the selected values before this workgroup
+    uint gt = 0;
+    uint eq = 0;
+    [[unroll]] for (uint w = 0; w < MAX_WG; ++w) {
+        gt += w < wg ? scratch[COUNT(w)]     : 0;
+        eq += w < wg ? scratch[COUNT(w) + 1] : 0;
+    }
+    for (uint block = first; block < end; block += UNROLL*WG) {
+        uint vals[UNROLL];
+        [[unroll]] for (uint j = 0; j < UNROLL; ++j) {
+            vals[j] = f2ui(data_a[row*ncols + min(block + j*WG + tid, ncols - 1)]);
+        }
+        [[unroll]] for (uint j = 0; j < UNROLL; ++j) {
+            const uint i    = block + j*WG + tid;
+            const uint is_g = i < end && vals[j] >  prefix ? 1 : 0;
+            const uint is_e = i < end && vals[j] == prefix ? 1 : 0;
+            // both counts are at most 256: scan them together
+            const uint both = is_g | (is_e << 16);
+            uint       pos  = subgroupExclusiveAdd(both);
+            const uint sum  = subgroupAdd(both);
+            if (subgroupElect()) {
+                sg_sum[gl_SubgroupID] = sum;
+            }
+            barrier();
+            uint total = 0;
+            for (uint n = 0; n < gl_NumSubgroups; ++n) {
+                pos   += n < gl_SubgroupID ? sg_sum[n] : 0;
+                total += sg_sum[n];
+            }
+            const uint g = gt + (pos & 0xFFFF);
+            const uint e = eq + (pos >> 16);
+            if (is_g != 0 || (is_e != 0 && e < rest)) {
+                data_d[row*k + g + min(e, rest)] = int(i);
+            }
+            gt += total & 0xFFFF;
+            eq += total >> 16;
+            barrier();
+        }
+    }
+}

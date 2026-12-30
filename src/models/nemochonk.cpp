@@ -1,4 +1,5 @@
 #include "models.h"
+#include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
@@ -86,9 +87,13 @@ void llama_model_nemochonk::load_arch_tensors(llama_model_loader & ml) {
 
     const int64_t n_stream = hparams.dsv4_hc_mult;
 
-    tok_embd     = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,   "weight"), {n_embd, n_vocab}, 0);
-    output       = create_tensor(tn(LLM_TENSOR_OUTPUT,       "weight"), {n_embd, n_vocab}, 0);
     const auto nf = nextn_flags(ml);
+    // LLAMA_MTP_SHARE_EMBD=1: a file with the MTP head alone uses the embedding and the output matrix of the target model, which must be
+    // the same as its own. They are the largest part of the file.
+    const char * env_share = getenv("LLAMA_MTP_SHARE_EMBD");
+    const int embd_flags = nf.trunk && env_share != nullptr && atoi(env_share) != 0 ? TENSOR_SKIP | TENSOR_NOT_REQUIRED : 0;
+    tok_embd     = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD,   "weight"), {n_embd, n_vocab}, embd_flags);
+    output       = create_tensor(tn(LLM_TENSOR_OUTPUT,       "weight"), {n_embd, n_vocab}, embd_flags);
     if (nf.trunk && !ml.load_mtp) {
         throw std::runtime_error("load the NemoChonk MTP head as a draft model");
     }
@@ -230,24 +235,43 @@ llama_model_nemochonk::graph::graph(const llm_graph_params & params) :
     }
     cb(x, "result_norm", -1);
     res->t_embd = x;
-    res->t_logits = build_lora_mm(model.output, x);
+    ggml_tensor * output = model.output;
+    if (output == nullptr) {
+        GGML_ASSERT(cparams.ctx_embd != nullptr && "the MTP head needs the output matrix of its target model");
+        output = llama_get_model(cparams.ctx_embd)->output;
+        GGML_ASSERT(output != nullptr && output->ne[0] == n_embd && output->ne[1] == (int64_t) model.vocab.n_tokens());
+    }
+    res->t_logits = build_lora_mm(output, x);
     cb(res->t_logits, "result_output", -1);
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybrid * inp) {
     auto * x = build_inp_embd(model.tok_embd);
 
+    // LLAMA_NEMOCHONK_EARLY_ROUTE=0 keeps the experts behind the mixer
+    const char * env_route = getenv("LLAMA_NEMOCHONK_EARLY_ROUTE");
+    const bool early_route = env_route == nullptr || atoi(env_route) != 0;
+
     const int64_t n_stream = hparams.dsv4_hc_mult;
     auto * streams = ggml_repeat_4d(ctx0, ggml_reshape_2d(ctx0, x, 1, n_embd*n_tokens), n_stream, n_embd*n_tokens, 1, 1);
     auto read = [&](ggml_tensor * weights, ggml_tensor * norm, int il) {
+        if (ggml_tensor * res = build_hc_read(streams, weights, norm)) {
+            return res;
+        }
         auto * sum = build_lora_mm(weights, streams);
         return build_norm(ggml_reshape_2d(ctx0, sum, n_embd, n_tokens), norm, nullptr, LLM_NORM_RMS, il);
     };
     auto write = [&](ggml_tensor * mix, ggml_tensor * weights, ggml_tensor * update) {
+        if (ggml_tensor * res = build_hc_write(streams, mix, weights, update)) {
+            streams = res;
+            return;
+        }
         auto * w = ggml_reshape_2d(ctx0, weights, 1, n_stream);
         auto * u = ggml_reshape_2d(ctx0, update, 1, n_embd*n_tokens);
         streams = ggml_add(ctx0, build_lora_mm(mix, streams), build_lora_mm(w, u));
     };
+
+    build_mask_dev(inp);
 
     for (int il = 0; il < n_layer; ++il) {
         const auto & l = model.layers[il];
@@ -255,16 +279,29 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
         cb(cur, "attn_norm", il);
         ggml_build_forward_expand(gf, cur);
-        if (hparams.is_recr(il)) {
-            cur = build_gdp(inp->get_recr(), cur, il);
-        } else {
-            cur = build_mqa(inp, cur, il);
+        auto mixer = [&] {
+            cur = hparams.is_recr(il) ? build_gdp(inp->get_recr(), cur, il) : build_mqa(inp, cur, il);
+            write(l.hc_attn_mix, l.hc_attn_write, cur);
+        };
+        if (shortcut && early_route) {
+            // the routed experts do not read the mixer: route first, so that the host computes its experts while the device runs the mixer
+            ggml_tensor * shared = nullptr;
+            moe_overlap = [&] {
+                mixer();
+                shared = build_shared(read(l.hc_ffn_read, l.ffn_norm, il), il);
+                ggml_build_forward_expand(gf, shared);
+            };
+            auto * routed = build_routed(shortcut, il);
+            moe_overlap = nullptr;
+            write(l.hc_ffn_mix, l.hc_ffn_write, ggml_add(ctx0, shared, build_lora_mm(l.ffn_latent_up, routed)));
+            cb(streams, "l_out", il);
+            continue;
         }
-        write(l.hc_attn_mix, l.hc_attn_write, cur);
+        mixer();
         if (l.ffn_norm) {
             cur = read(l.hc_ffn_read, l.ffn_norm, il);
             if (shortcut) {
-                cur = build_moe(cur, shortcut, il);
+                cur = build_moe(cur, build_routed(shortcut, il), il);
             } else {
                 cur = build_ffn(cur,
                         l.ffn_up,   nullptr,
@@ -292,19 +329,192 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
     ggml_set_input(input->tokens);
     ggml_set_input(input->embd);
     input->h = build_inp_embd_state(input.get(), n_embd);
-    auto * e = ubatch.token ? ggml_get_rows(ctx0, model.tok_embd, input->tokens) : input->embd;
+    ggml_tensor * tok_embd = model.tok_embd;
+    if (tok_embd == nullptr) {
+        GGML_ASSERT(cparams.ctx_embd != nullptr && "the MTP head needs the embedding of its target model");
+        tok_embd = llama_get_model(cparams.ctx_embd)->tok_embd;
+        GGML_ASSERT(tok_embd != nullptr && tok_embd->ne[0] == n_embd);
+    }
+    auto * e = ubatch.token ? ggml_get_rows(ctx0, tok_embd, input->tokens) : input->embd;
     auto * h = input->h;
     res->add_input(std::move(input));
 
     e = build_norm(e, l.nextn.enorm, nullptr, LLM_NORM_RMS, il);
     h = build_norm(h, l.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
+    build_mask_dev(inp);
     auto * x = build_lora_mm(l.nextn.eh_proj, ggml_concat(ctx0, e, h, 0));
     auto * cur = build_norm(x, l.attn_norm, nullptr, LLM_NORM_RMS, il);
     auto * residual = ggml_add(ctx0, x, build_mqa(inp, cur, il));
     cur = build_norm(residual, l.ffn_norm, nullptr, LLM_NORM_RMS, il);
     auto * routed = l.ffn_pre_exp_norm ? build_norm(x, l.ffn_pre_exp_norm, nullptr, LLM_NORM_RMS, il) : cur;
-    cur = ggml_add(ctx0, residual, build_moe(cur, routed, il));
+    cur = ggml_add(ctx0, residual, build_moe(cur, build_routed(routed, il), il));
     return build_norm(cur, l.nextn.shared_head_norm, nullptr, LLM_NORM_RMS, il);
+}
+
+// For one sequence the causal mask of a ubatch is one number per cell: the index of the first token of the ubatch that sees the cell,
+// -1 for the cells of earlier tokens and INT32_MAX for the cells that no token sees.
+class llm_graph_input_cell_order : public llm_graph_input_i {
+public:
+    llm_graph_input_cell_order(const llama_kv_cache_context * mctx, int64_t n_kv, int64_t n_tokens) : mctx(mctx), n_kv(n_kv), n_tokens(n_tokens) {
+        ggml_init_params params = { 2*ggml_tensor_overhead(), nullptr, true };
+        ctx.reset(ggml_init(params));
+        row  = ggml_new_tensor_4d(ctx.get(), GGML_TYPE_F16, n_kv, 1, 1, 1);
+        idxs = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I64, n_tokens);
+    }
+
+    void set_input(const llama_ubatch * ubatch) override {
+        if (!buf) {
+            buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_cpu_buffer_type()));
+        }
+        // the last token sees all cells of the sequence
+        llama_ubatch last = *ubatch;
+        const uint32_t i = ubatch->n_tokens - 1;
+        last.n_tokens = last.n_seq_tokens = last.n_seqs = 1;
+        last.pos      += i;
+        last.n_seq_id += i;
+        last.seq_id   += i;
+        llm_attn_mask mask;
+        mask.raw  = row;
+        mask.n_kv = n_kv;
+        mctx->set_input_attn_mask(mask, &last, true);
+        mctx->set_input_k_idxs(idxs, ubatch);
+
+        std::vector<int32_t> first(n_kv);
+        const ggml_fp16_t * r = (const ggml_fp16_t *) row->data;
+        for (int64_t j = 0; j < n_kv; ++j) {
+            first[j] = r[j] == 0 ? -1 : INT32_MAX;
+        }
+        const int64_t * cells = (const int64_t *) idxs->data;
+        for (int64_t t = 0; t < n_tokens; ++t) {
+            GGML_ASSERT(cells[t] >= 0 && cells[t] < n_kv && first[cells[t]] == -1);
+            first[cells[t]] = (int32_t) t;
+        }
+        ggml_backend_tensor_set(order, first.data(), 0, ggml_nbytes(order));
+    }
+
+    bool can_reuse(const llm_graph_params & params) override {
+        mctx = static_cast<const llama_memory_hybrid_context *>(params.mctx)->get_attn();
+        return (int64_t) mctx->get_n_kv() == n_kv && params.ubatch.n_tokens == n_tokens && params.ubatch.n_seqs_unq == 1;
+    }
+
+    ggml_tensor * order = nullptr; // I32 [n_kv]
+
+private:
+    const llama_kv_cache_context * mctx;
+    const int64_t n_kv;
+    const int64_t n_tokens;
+    ggml_context_ptr ctx;
+    ggml_backend_buffer_ptr buf;
+    ggml_tensor * row;
+    ggml_tensor * idxs;
+};
+
+// For a conversation without gaps the cell of the first token is enough: each token sees the cells up to its own
+class llm_graph_input_first_cell : public llm_graph_input_i {
+public:
+    llm_graph_input_first_cell(const llama_kv_cache_context * mctx, int64_t n_kv, int64_t n_tokens) : mctx(mctx), n_kv(n_kv), n_tokens(n_tokens) {
+        ggml_init_params params = { ggml_tensor_overhead(), nullptr, true };
+        ctx.reset(ggml_init(params));
+        idxs = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I64, n_tokens);
+        buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_cpu_buffer_type()));
+    }
+
+    void set_input(const llama_ubatch * ubatch) override {
+        mctx->set_input_k_idxs(idxs, ubatch);
+        const int64_t * cells = (const int64_t *) idxs->data;
+        for (int64_t t = 1; t < n_tokens; ++t) {
+            GGML_ASSERT(cells[t] == cells[0] + t);
+        }
+        const int32_t first = (int32_t) cells[0];
+        ggml_backend_tensor_set(cell, &first, 0, sizeof(first));
+    }
+
+    bool can_reuse(const llm_graph_params & params) override {
+        mctx = static_cast<const llama_memory_hybrid_context *>(params.mctx)->get_attn();
+        return (int64_t) mctx->get_n_kv() == n_kv && params.ubatch.n_tokens == n_tokens && params.ubatch.n_seqs_unq == 1 && mctx->is_prefix();
+    }
+
+    ggml_tensor * cell = nullptr; // I32 [1]
+
+private:
+    const llama_kv_cache_context * mctx;
+    const int64_t n_kv;
+    const int64_t n_tokens;
+    ggml_context_ptr ctx;
+    ggml_backend_buffer_ptr buf;
+    ggml_tensor * idxs;
+};
+
+// LLAMA_NEMOCHONK_ATTN_CHUNK=N: large ubatches read the cache in chunks of N tokens. The scores of all tokens and cells are the largest
+// tensor of the graph. Each token reads only the cells that the indexer selects, not the whole cache.
+void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * inp) {
+    static const char * env = getenv("LLAMA_NEMOCHONK_ATTN_CHUNK");
+    attn_chunk = env != nullptr ? atoll(env) : 0;
+    const auto * mctx_attn = inp->mctx->get_attn();
+    // a graph without a memory state (reserve) gets the general form
+    const bool prefix = attn_chunk > 0 && ubatch.n_seqs_unq == 1 && !ubatch.is_pos_2d() && cparams.causal_attn && !hparams.use_alibi && mctx_attn->is_prefix();
+    if (attn_chunk <= 0 || (n_tokens <= attn_chunk && (!prefix || n_tokens > 8)) || !cparams.flash_attn || !loras->empty() || inp->get_attn()->self_attn_mask.rows != nullptr ||
+            inp->get_attn()->self_attn_mask.raw->type != GGML_TYPE_F16 || inp->mctx->get_attn()->get_n_kv() <= 4*hparams.indexer_top_k) {
+        return;
+    }
+    // the memory of an MTP context has only the layer of the head
+    const bool draft = cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP;
+    for (int il = draft ? n_layer : 0; il < (draft ? n_layer + 1 : n_layer); ++il) {
+        if (!hparams.is_recr(il)) {
+            const auto * mctx = inp->mctx->get_attn();
+            if (mctx->get_k(ctx0, il)->ne[3] != 1 || mctx->get_k_scale(il) != nullptr || mctx->get_v_scale(il) != nullptr) {
+                return;
+            }
+        }
+    }
+    if (prefix) {
+        auto first = std::make_unique<llm_graph_input_first_cell>(mctx_attn, mctx_attn->get_n_kv(), n_tokens);
+        first->cell = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1);
+        ggml_set_input(first->cell);
+        cb(first->cell, "first_cell", -1);
+        cell_order = first->cell;
+        if (build_cell_mask(0, 1) != nullptr) {
+            res->add_input(std::move(first));
+            return;
+        }
+        cell_order = nullptr;
+    }
+
+    // a mask of all tokens and cells takes 256 KiB per token: make the rows of each chunk on the device
+    if (ubatch.n_seqs_unq == 1 && !ubatch.is_pos_2d() && cparams.causal_attn && !hparams.use_alibi) {
+        const auto * mctx = inp->mctx->get_attn();
+        auto order = std::make_unique<llm_graph_input_cell_order>(mctx, mctx->get_n_kv(), n_tokens);
+        order->order = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, mctx->get_n_kv());
+        ggml_set_input(order->order);
+        cb(order->order, "cell_order", -1);
+        cell_order = order->order;
+        if (build_cell_mask(0, 1) != nullptr) {
+            res->add_input(std::move(order));
+            return;
+        }
+        cell_order = nullptr;
+    }
+
+    // the scheduler copies each view of an input to the device, so take the views of one copy
+    // at the start of the graph, where no other large tensor is in use
+    mask_dev = ggml_cont(ctx0, inp->get_attn()->self_attn_mask.raw);
+    cb(mask_dev, "attn_mask_dev", -1);
+    ggml_build_forward_expand(gf, mask_dev);
+}
+
+// rows [t0, t0 + n) of the mask, nullptr if the device cannot make them
+ggml_tensor * llama_model_nemochonk::graph::build_cell_mask(int64_t t0, int64_t n) const {
+    ggml_tensor * w = model.output != nullptr ? model.output : cparams.ctx_embd != nullptr ? llama_get_model(cparams.ctx_embd)->output : nullptr;
+    if (w == nullptr || w->buffer == nullptr) {
+        return nullptr;
+    }
+    ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(w->buffer));
+    // the weight keeps the op on its device
+    ggml_tensor * args[] = { cell_order, w };
+    const int64_t n_kv = static_cast<const llama_memory_hybrid_context *>(mctx)->get_attn()->get_n_kv();
+    ggml_tensor * mask = ggml_custom_4d(ctx0, GGML_TYPE_F16, n_kv, n, 1, 1, args, 2, nullptr, 1, const_cast<char *>("ggml_internal_cell_mask"));
+    mask->op_params[GGML_INTERNAL_OP_PARAMS] = (int32_t) t0;
+    return dev != nullptr && ggml_backend_dev_supports_op(dev, mask) ? mask : nullptr;
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {
@@ -312,11 +522,62 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
     auto * q = ggml_reshape_3d(ctx0, build_lora_mm(l.wq, x), n_embd_head_k, n_head, n_tokens);
     auto * k = ggml_reshape_3d(ctx0, build_lora_mm(l.wk, x), n_embd_head_k, hparams.n_head_kv(il), n_tokens);
     auto * v = ggml_reshape_3d(ctx0, build_lora_mm(l.wv, x), n_embd_head_v, hparams.n_head_kv(il), n_tokens);
+    const float kq_scale = 1.0f/sqrtf(n_embd_head_k);
+
+    auto * attn = inp->get_attn();
+    if (mask_dev != nullptr || cell_order != nullptr) {
+        // the tokens in chunks, see build_mask_dev
+        const auto * mctx_attn = inp->mctx->get_attn();
+        const auto * mctx_idx  = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx)->get_idx();
+        // as in build_attn
+        if (attn->self_k_rot[il]) {
+            q = llama_mul_mat_hadamard(ctx0, q, attn->self_k_rot[il]);
+            k = llama_mul_mat_hadamard(ctx0, k, attn->self_k_rot[il]);
+        }
+        if (attn->self_v_rot[il]) {
+            v = llama_mul_mat_hadamard(ctx0, v, attn->self_v_rot[il]);
+        }
+        ggml_build_forward_expand(gf, q);
+        ggml_build_forward_expand(gf, mctx_attn->cpy_k(ctx0, k, attn->get_k_idxs(), il));
+        ggml_build_forward_expand(gf, mctx_attn->cpy_v(ctx0, v, attn->get_v_idxs(), il));
+        const auto idx = build_indexer_query(inp, x, il);
+        auto * keys = mctx_idx->get_k(ctx0, il);
+        ggml_tensor * out = nullptr;
+        for (int64_t i = 0; i < n_tokens; i += attn_chunk) {
+            const int64_t n = std::min(attn_chunk, n_tokens - i);
+            auto rows_of = [&](ggml_tensor * t, int dim) {
+                return dim == 1 ? ggml_view_2d(ctx0, t, t->ne[0], n, t->nb[1], i*t->nb[1]) : ggml_view_3d(ctx0, t, t->ne[0], t->ne[1], n, t->nb[1], t->nb[2], i*t->nb[2]);
+            };
+            auto * scores = ggml_lightning_indexer(ctx0, rows_of(idx.first, 2), keys, rows_of(idx.second, 1), cell_order ? build_cell_mask(i, n) : rows_of(mask_dev, 1));
+            cb(scores, "indexer_score", il);
+            auto * top_k = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
+            if (n <= 8) {
+                ggml_top_k_set_ordered(top_k);
+            }
+            cb(top_k, "indexer_top_k", il);
+            auto * rows  = build_rows_in_cell_order(ctx0, top_k, n);
+            // the score of a masked cell is -INF: 0 for the others
+            auto * sel   = ggml_get_rows(ctx0, ggml_reshape_3d(ctx0, scores, 1, scores->ne[0], n), rows);
+            sel = ggml_log(ctx0, ggml_step(ctx0, ggml_scale_bias(ctx0, sel, 1.0f, 1e30f)));
+            sel = ggml_cast(ctx0, ggml_reshape_4d(ctx0, sel, hparams.indexer_top_k, 1, 1, n), GGML_TYPE_F16);
+            auto * cur = build_attn_mha(rows_of(q, 2), mctx_attn->get_k(ctx0, il), mctx_attn->get_v(ctx0, il), sel, rows, nullptr, nullptr, nullptr, nullptr, 0, kq_scale, il);
+            // one chunk after the other, so that they use the same memory
+            ggml_build_forward_expand(gf, cur);
+            out = out == nullptr ? cur : ggml_concat(ctx0, out, cur, 1);
+            ggml_build_forward_expand(gf, out);
+        }
+        cb(out, "kqv_out", il);
+        if (attn->self_v_rot[il]) {
+            out = llama_mul_mat_hadamard(ctx0, out, attn->self_v_rot[il]);
+        }
+        return build_lora_mm(l.wo, out);
+    }
+
     auto * top_k = build_indexer_top_k(inp, x, il);
-    return build_attn(inp->get_attn(), l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, 1.0f/sqrtf(n_embd_head_k), il, nullptr, top_k);
+    return build_attn(attn, l.wo, nullptr, q, k, v, nullptr, nullptr, nullptr, kq_scale, il, nullptr, top_k);
 }
 
-ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il) {
+ggml_tensor * llama_model_nemochonk::graph::build_routed(ggml_tensor * routed, int il) {
     const auto & l = model.layers[il];
     auto * logits = build_lora_mm(l.ffn_gate_inp, routed);
     auto * latent = build_lora_mm(l.ffn_latent_down, routed);
@@ -331,28 +592,47 @@ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tens
             hparams.expert_weights_scale,
             (llama_expert_gating_func_type) hparams.expert_gating_func,
             il, logits);
-    latent = build_norm(latent, l.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
-    auto * shared = build_ffn(x,
+    return build_norm(latent, l.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_shared(ggml_tensor * x, int il) {
+    const auto & l = model.layers[il];
+    return build_ffn(x,
             l.ffn_up_shexp,   nullptr,
             nullptr,          nullptr,
             l.ffn_down_shexp, nullptr,
             nullptr,
             LLM_FFN_RELU_SQR, LLM_FFN_PAR, il);
-    return ggml_add(ctx0, shared, build_lora_mm(l.ffn_latent_up, latent));
 }
 
-ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {
+ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * latent, int il) {
+    return ggml_add(ctx0, build_shared(x, il), build_lora_mm(model.layers[il].ffn_latent_up, latent));
+}
+
+// stores the keys of the indexer, and gives the queries [dim, heads, tokens] and the weights of the heads [heads, tokens]
+std::pair<ggml_tensor *, ggml_tensor *> llama_model_nemochonk::graph::build_indexer_query(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {
     const auto & l = model.layers[il];
     const auto * cache = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx)->get_idx();
-    const auto * attn = inp->get_attn();
     const int64_t dim = hparams.indexer_head_size;
     const int64_t heads = hparams.indexer_n_head;
 
     auto * k = build_lora_mm(l.indexer_attn_k, x);
     k = build_norm(k, l.indexer_k_norm, l.indexer_k_norm_b, LLM_NORM, il);
     k = ggml_reshape_3d(ctx0, k, dim, 1, n_tokens);
-    ggml_build_forward_expand(gf, cache->cpy_k(ctx0, k, attn->get_k_idxs(), il));
+    ggml_build_forward_expand(gf, cache->cpy_k(ctx0, k, inp->get_attn()->get_k_idxs(), il));
 
+    auto * q = build_norm(x, l.indexer_q_norm, l.indexer_q_norm_b, LLM_NORM, il);
+    q = ggml_reshape_3d(ctx0, build_lora_mm(l.indexer_attn_q_b, q), dim, heads, n_tokens);
+    return { q, ggml_scale(ctx0, build_lora_mm(l.indexer_proj, x), 1.0f/sqrtf(float(dim*heads))) };
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {
+    const auto * cache = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx)->get_idx();
+    const auto * attn = inp->get_attn();
+    const int64_t dim = hparams.indexer_head_size;
+    const int64_t heads = hparams.indexer_n_head;
+
+    auto [q, weights] = build_indexer_query(inp, x, il);
     if (cache->get_n_kv() <= hparams.indexer_top_k) {
         return nullptr;
     }
@@ -360,9 +640,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
     auto * keys = cache->get_k(ctx0, il);
     const int64_t streams = keys->ne[3];
     const int64_t tokens = n_tokens / streams;
-    auto * q = build_norm(x, l.indexer_q_norm, l.indexer_q_norm_b, LLM_NORM, il);
-    q = ggml_reshape_4d(ctx0, build_lora_mm(l.indexer_attn_q_b, q), dim, heads, tokens, streams);
-    auto * weights = ggml_scale(ctx0, build_lora_mm(l.indexer_proj, x), 1.0f/sqrtf(float(dim*heads)));
+    q       = ggml_reshape_4d(ctx0, q, dim, heads, tokens, streams);
     weights = ggml_reshape_4d(ctx0, weights, heads, tokens, 1, streams);
 
     auto * mask = attn->self_attn_mask.raw;
@@ -370,8 +648,46 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
             mask->type == GGML_TYPE_F16 ? mask : ggml_cast(ctx0, mask, GGML_TYPE_F16));
     cb(scores, "indexer_score", il);
     auto * indices = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
+    if (tokens*streams <= 4) {
+        // build_attn reads the cells of a few tokens in ascending order
+        static const bool ordered = getenv("LLAMA_TOP_K_SORT") == nullptr;
+        if (ordered) {
+            ggml_top_k_set_ordered(indices);
+        }
+    }
     cb(indices, "indexer_top_k", il);
     return indices;
+}
+
+// ops of the device that replace a chain of small nodes (see ggml_internal_op). nullptr if the device of w does not have it
+// LLAMA_NEMOCHONK_FUSED=0 keeps the chains
+ggml_tensor * llama_model_nemochonk::graph::build_fused(const char * id, int64_t ne0, int64_t ne1, ggml_tensor ** args, int n_args, const ggml_tensor * w) const {
+    static const char * env = getenv("LLAMA_NEMOCHONK_FUSED");
+    if ((env != nullptr && atoi(env) == 0) || w->buffer == nullptr || !loras->empty()) {
+        return nullptr;
+    }
+    ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(w->buffer));
+    if (dev == nullptr) {
+        return nullptr;
+    }
+    GGML_ASSERT(n_args <= GGML_MAX_SRC);
+    // ggml_custom_4d leaves the last source free
+    ggml_tensor * res = ggml_custom_4d(ctx0, GGML_TYPE_F32, ne0, ne1, 1, 1, args, std::min(n_args, GGML_MAX_SRC - 1), nullptr, 1, const_cast<char *>(id));
+    if (n_args == GGML_MAX_SRC) {
+        res->src[GGML_MAX_SRC - 1] = args[GGML_MAX_SRC - 1];
+    }
+    memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS], &hparams.f_norm_rms_eps, sizeof(float));
+    return ggml_backend_dev_supports_op(dev, res) ? res : nullptr;
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_hc_read(ggml_tensor * streams, ggml_tensor * weights, ggml_tensor * norm) const {
+    ggml_tensor * args[] = { streams, weights, norm };
+    return build_fused("ggml_internal_hc_read", n_embd, n_tokens, args, 3, norm);
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_hc_write(ggml_tensor * streams, ggml_tensor * mix, ggml_tensor * weights, ggml_tensor * update) const {
+    ggml_tensor * args[] = { streams, mix, weights, update };
+    return build_fused("ggml_internal_hc_write", streams->ne[0], streams->ne[1], args, 4, mix);
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il) {
@@ -384,6 +700,23 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp, 
     const int64_t s = ubatch.n_seqs;
     const int64_t channels = h*(d + r*(d + v));
     GGML_ASSERT(ubatch.equal_seqs() && t*s == n_tokens);
+
+    if (t == 1 && s == 1 && cparams.n_rs_seq == 0 && inp->mctx->get_size() == 1 && inp->mctx->get_n_rs() == 1 && inp->mctx->get_rs_z() < 0 &&
+            d == 128 && v == 64 && r == 3 && hparams.ssm_decay_min == 0.0f) {
+        // one token with the only cell: the states are updated in place
+        auto * g = ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, build_lora_mm(l.ssm_alpha, x), l.ssm_dt_b)), l.ssm_a);
+        ggml_tensor * args[] = {
+            build_lora_mm(l.wq, x), build_lora_mm(l.wk, x), build_lora_mm(l.wv, x), ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, x)), g,
+            ggml_silu(ctx0, build_lora_mm(l.wg, x)), l.ssm_conv1d,
+            ggml_view_1d(ctx0, inp->mctx->get_r_l(il), hparams.n_embd_r(), 0), ggml_view_1d(ctx0, inp->mctx->get_s_l(il), hparams.n_embd_s(), 0), l.ssm_norm,
+        };
+        if (ggml_tensor * out = build_fused("ggml_internal_gdp_step", v*h, 1, args, 10, l.ssm_norm)) {
+            cb(out, "gdp_step", il);
+            // no node reads the index of the cell
+            ggml_build_forward_expand(gf, inp->s_copy);
+            return build_lora_mm(l.wo, out);
+        }
+    }
 
     auto * qkv = ggml_concat(ctx0, build_lora_mm(l.wq, x), build_lora_mm(l.wk, x), 0);
     qkv = ggml_concat(ctx0, qkv, build_lora_mm(l.wv, x), 0);

@@ -85,6 +85,7 @@ extern "C" {
         void * context;
         size_t size;
         enum ggml_backend_buffer_usage usage;
+        uint64_t uid; // different for each buffer of the process
     };
 
     GGML_API ggml_backend_buffer_t ggml_backend_buffer_init(

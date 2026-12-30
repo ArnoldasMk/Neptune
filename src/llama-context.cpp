@@ -254,6 +254,15 @@ llama_context::llama_context(
     // kept for every architecture, cparams.ctx_other only for the ones that read the parent's state
     ctx_parent = params.ctx_other;
 
+    // an MTP head without an embedding and an output matrix of its own (see LLAMA_MTP_SHARE_EMBD)
+    cparams.ctx_embd = nullptr;
+    if (model.arch == LLM_ARCH_NEMOCHONK && (model.tok_embd == nullptr || model.output == nullptr)) {
+        if (params.ctx_other == nullptr) {
+            throw std::runtime_error(model.arch_name() + " MTP head requires ctx_other to be set (this warning is normal during memory fitting)");
+        }
+        cparams.ctx_embd = params.ctx_other;
+    }
+
     // TODO: more generic
     if (model.arch == LLM_ARCH_GEMMA4_ASSISTANT) {
         if (params.ctx_other == nullptr) {
@@ -671,6 +680,9 @@ llama_context::llama_context(
 
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<llama_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
+            if (ctx_parent != nullptr && ctx_parent->moe_cache != nullptr) {
+                moe_cache->stream_share(*ctx_parent->moe_cache);
+            }
         } else if (llama_moe_cache::required(model)) {
             throw std::runtime_error("the experts that are not in host memory need a MoE cache (moe_cache_size > 0)");
         }

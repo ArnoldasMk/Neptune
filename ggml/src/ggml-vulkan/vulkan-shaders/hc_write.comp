@@ -1,0 +1,35 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+// ggml_internal_hc_write: mix the 3 residual streams and add the update to each with its weight
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly  buffer RF32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict writeonly buffer WF32 { float v[]; };
+
+layout(push_constant) uniform parameter {
+    uint64_t streams; // [3, n]
+    uint64_t mix_;    // [3, 3]
+    uint64_t weights; // [3]
+    uint64_t update;  // [n]
+    uint64_t dst;     // [3, n]
+    uint     n;
+} p;
+
+void main() {
+    const uint i = gl_WorkGroupID.y*65535*256 + gl_GlobalInvocationID.x;
+    if (i >= p.n) {
+        return;
+    }
+    RF32 s = RF32(p.streams);
+    RF32 m = RF32(p.mix_);
+    const vec3  x = vec3(s.v[3*i], s.v[3*i + 1], s.v[3*i + 2]);
+    const float u = RF32(p.update).v[i];
+    [[unroll]] for (uint k = 0; k < 3; ++k) {
+        WF32(p.dst).v[3*i + k] = dot(vec3(m.v[3*k], m.v[3*k + 1], m.v[3*k + 2]), x) + RF32(p.weights).v[k]*u;
+    }
+}

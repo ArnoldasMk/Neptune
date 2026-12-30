@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -239,15 +240,22 @@ ggml_backend_buffer_t ggml_backend_buffer_init(
         struct ggml_backend_buffer_i      iface,
                void *                     context,
                size_t                     size) {
+    static std::atomic<uint64_t> next_uid { 1 };
     ggml_backend_buffer_t buffer = new ggml_backend_buffer {
         /* .interface = */ iface,
         /* .buft      = */ buft,
         /* .context   = */ context,
         /* .size      = */ size,
-        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY
+        /* .usage     = */ GGML_BACKEND_BUFFER_USAGE_ANY,
+        /* .uid       = */ next_uid.fetch_add(1)
     };
 
     return buffer;
+}
+
+uint64_t ggml_backend_buffer_get_uid(ggml_backend_buffer_t buffer) {
+    GGML_ASSERT(buffer);
+    return buffer->uid;
 }
 
 const char * ggml_backend_buffer_name(ggml_backend_buffer_t buffer) {
@@ -1279,6 +1287,7 @@ struct ggml_backend_sched {
 
     // backends that take host inputs with set_tensor_async, see ggml_backend_dev_caps
     bool fast_async_host_input[GGML_SCHED_MAX_BACKENDS];
+    size_t inline_host_input_size[GGML_SCHED_MAX_BACKENDS]; // set_tensor_async copies the data of inputs up to this size before it returns
     struct ggml_tensor * prefetched[GGML_SCHED_MAX_SPLIT_INPUTS];
     int n_prefetched;
     int prefetch_split;     // the split that reads the prefetched inputs
@@ -2268,11 +2277,12 @@ static bool ggml_backend_sched_copy_input(ggml_backend_sched_t sched, struct ggm
 
     // without pipeline parallelism the input copy has a single slot, so it can be written in order on the split backend
     ggml_backend_buffer_t input_buf = input->view_src ? input->view_src->buffer : input->buffer;
-    if (sched->fast_async_host_input[split_backend_id] && sched->events[split_backend_id][sched->cur_copy] == NULL &&
+    const bool inline_input = ggml_nbytes(input) <= sched->inline_host_input_size[split_backend_id] && ggml_nbytes(input) % 4 == 0;
+    if ((sched->fast_async_host_input[split_backend_id] || inline_input) && sched->events[split_backend_id][sched->cur_copy] == NULL &&
             ggml_backend_dev_type(ggml_backend_get_device(input_backend)) == GGML_BACKEND_DEVICE_TYPE_CPU &&
             ggml_backend_buffer_is_host(input_buf) && !ggml_backend_sched_is_host_weight(input) && ggml_nbytes(input) > 0) {
         ggml_backend_tensor_set_async(split_backend, input_cpy, input->data, 0, ggml_nbytes(input));
-        return true;
+        return !inline_input; // the commands hold a copy of an inline input
     }
 
     if (input->flags & GGML_TENSOR_FLAG_INPUT) {
@@ -2373,16 +2383,74 @@ static void ggml_backend_sched_prefetch_inputs(ggml_backend_sched_t sched, int s
     }
 }
 
+// Neptune: GGML_SCHED_PROF=N prints the time per phase and backend, averaged over N graphs. Off by default.
+// The wait for the previous backend is made explicit while it is on, otherwise it would be counted as part of the copies.
+struct ggml_backend_sched_prof {
+    int     period = 0;
+    int     n_graphs = 0;
+    int     n_splits[GGML_SCHED_MAX_BACKENDS] = {};
+    int64_t wait[GGML_SCHED_MAX_BACKENDS] = {};    // for the backend of the split before
+    int64_t copy[GGML_SCHED_MAX_BACKENDS] = {};    // inputs of the splits of this backend
+    int64_t compute[GGML_SCHED_MAX_BACKENDS] = {}; // graph_compute_async: all the work on the CPU, only recording and submission on a GPU
+    int64_t bytes[GGML_SCHED_MAX_BACKENDS] = {};
+    int64_t t_first = 0;
+    bool    listed = false;
+    ggml_backend_sched_prof() { const char * e = getenv("GGML_SCHED_PROF"); period = e ? atoi(e) : 0; }
+    void report(ggml_backend_sched_t sched) {
+        if (++n_graphs < period) { return; }
+        const double k = 1e-3/n_graphs;
+        GGML_LOG_INFO("sched_prof: %d graphs, %.2f ms per graph\n", n_graphs, (ggml_time_us() - t_first)*k);
+        double sum = 0;
+        for (int b = 0; b < sched->n_backends; b++) {
+            GGML_LOG_INFO("sched_prof:   %-8s splits %5.1f  wait for it %7.2f ms  copy to it %7.2f ms (%.3f MiB)  compute call %7.2f ms\n",
+                ggml_backend_name(sched->backends[b]), (double) n_splits[b]/n_graphs, wait[b]*k, copy[b]*k, bytes[b]/1048576.0/n_graphs, compute[b]*k);
+            sum += (wait[b] + copy[b] + compute[b])*k;
+        }
+        GGML_LOG_INFO("sched_prof:   outside the splits %.2f ms\n", (ggml_time_us() - t_first)*k - sum);
+        const int p = period; const bool l = listed; *this = ggml_backend_sched_prof(); period = p; listed = l;
+    }
+};
+
 static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
     GGML_ASSERT(sched);
     struct ggml_backend_sched_split * splits = sched->splits;
 
     int prev_backend_id = -1;
 
+    static ggml_backend_sched_prof prof;
+    const bool profile = prof.period > 0;
+    if (profile && prof.t_first == 0) {
+        prof.t_first = ggml_time_us();
+    }
+    if (profile && !prof.listed && prof.n_graphs == 1) {
+        prof.listed = true;
+        for (int i = 0; i < sched->n_splits; i++) {
+            const auto & sp = splits[i];
+            GGML_LOG_INFO("sched_prof: split %3d %-8s %4d nodes, %d inputs, %s .. %s\n", i, ggml_backend_name(sched->backends[sp.backend_id]),
+                sp.graph.n_nodes, sp.n_inputs, sp.graph.n_nodes ? sp.graph.nodes[0]->name : "", sp.graph.n_nodes ? sp.graph.nodes[sp.graph.n_nodes - 1]->name : "");
+        }
+    }
+
     for (int split_id = 0; split_id < sched->n_splits; split_id++) {
         struct ggml_backend_sched_split * split = &splits[split_id];
         int split_backend_id = split->backend_id;
         ggml_backend_t split_backend = sched->backends[split_backend_id];
+
+        int64_t prof_t = 0;
+        if (profile) {
+            const int64_t t0 = ggml_time_us();
+            if (prev_backend_id >= 0 && prev_backend_id != split_backend_id) {
+                ggml_backend_synchronize(sched->backends[prev_backend_id]);
+                prof.wait[prev_backend_id] += ggml_time_us() - t0;
+            }
+            prof.n_splits[split_backend_id]++;
+            for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+                if (ggml_backend_sched_split_input_requires_copy(sched, &split->inputs[input_id])) {
+                    prof.bytes[split_backend_id] += ggml_nbytes(split->inputs[input_id].tensor);
+                }
+            }
+            prof_t = ggml_time_us();
+        }
 
         // ensure the previous split's async work has completed before we start
         // this split, the allocator may have reused buffer regions across splits
@@ -2415,6 +2483,12 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             if (ggml_backend_sched_is_host_weight(input) && ggml_backend_sched_split_input_requires_copy(sched, &split->inputs[input_id])) {
                 ggml_backend_sched_copy_input(sched, split, input_id);
             }
+        }
+
+        if (profile) {
+            const int64_t t = ggml_time_us();
+            prof.copy[split_backend_id] += t - prof_t;
+            prof_t = t;
         }
 
         if (!sched->callback_eval) {
@@ -2461,7 +2535,15 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             ggml_backend_event_record(sched->events[split_backend_id][sched->cur_copy], split_backend);
         }
 
+        if (profile) {
+            prof.compute[split_backend_id] += ggml_time_us() - prof_t;
+        }
+
         prev_backend_id = split_backend_id;
+    }
+
+    if (profile) {
+        prof.report(sched);
     }
 
     return GGML_STATUS_SUCCESS;
@@ -2577,6 +2659,10 @@ ggml_backend_sched_t ggml_backend_sched_new(
 
         struct ggml_backend_dev_props props;
         ggml_backend_dev_get_props(ggml_backend_get_device(backends[b]), &props);
+        ggml_backend_dev_t dev = ggml_backend_get_device(backends[b]);
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        const auto inline_size = reg ? (size_t (*)(void)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_inline_host_input_size") : nullptr;
+        sched->inline_host_input_size[b] = inline_size && backends[b]->iface.set_tensor_async != NULL && !ggml_backend_is_meta(backends[b]) ? inline_size() : 0;
         sched->fast_async_host_input[b] = props.caps.fast_async_host_input && backends[b]->iface.set_tensor_async != NULL && !ggml_backend_is_meta(backends[b]);
 
         if (sched->n_copies > 1) {
@@ -2855,6 +2941,9 @@ enum ggml_status ggml_backend_view_init(struct ggml_tensor * tensor) {
 
 enum ggml_status ggml_backend_tensor_alloc(ggml_backend_buffer_t buffer, struct ggml_tensor * tensor, void * addr) {
     GGML_ASSERT(tensor);
+    if (tensor->buffer != NULL) {
+        GGML_LOG_ERROR("%s: tensor %s (%s) has a buffer already, data %p, new address %p\n", __func__, tensor->name, ggml_op_name(tensor->op), tensor->data, addr);
+    }
     GGML_ASSERT(tensor->buffer == NULL);
     GGML_ASSERT(tensor->data == NULL);
     GGML_ASSERT(tensor->view_src == NULL);

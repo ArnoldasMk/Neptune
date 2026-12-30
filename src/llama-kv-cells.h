@@ -139,6 +139,20 @@ public:
 
     // the index of the last cell that is used + 1
     // return 0 if no cells are used
+    // true if the used cells are the first ones, in the order of their positions
+    bool is_prefix() const {
+        const uint32_t n = used_max_p1();
+        if (n == 0 || get_used() != n) {
+            return false;
+        }
+        const llama_pos p0 = pos[0];
+        uint32_t n_diff = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            n_diff += pos[i] != p0 + (llama_pos) i;
+        }
+        return n_diff == 0;
+    }
+
     uint32_t used_max_p1() const {
         return used.empty() ? 0 : *used.rbegin() + 1;
     }

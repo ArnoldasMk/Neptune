@@ -3013,13 +3013,28 @@ private:
         }
 
         while (slot.prompt.checkpoints.size() >= (size_t) params_base.n_ctx_checkpoints) {
-            // make room for the new checkpoint, if needed
-            const auto & cur = *slot.prompt.checkpoints.front();
+            // make room for the new checkpoint: drop the one that leaves the smallest gap, so that many short turns do not push out
+            // the checkpoints of the earlier context. The first and the last two stay
+            auto drop = slot.prompt.checkpoints.begin();
+            if (slot.prompt.checkpoints.size() >= 5) {
+                int64_t best = INT64_MAX;
+                auto prev = slot.prompt.checkpoints.begin();
+                auto cur  = std::next(prev);
+                const auto end = std::prev(slot.prompt.checkpoints.end(), 2);
+                for (; cur != end; prev = cur, ++cur) {
+                    const int64_t gap = (*std::next(cur))->n_tokens - (*prev)->n_tokens;
+                    if (gap < best) {
+                        best = gap;
+                        drop = cur;
+                    }
+                }
+            }
+            const auto & cur = **drop;
 
-            SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
+            SLT_WRN(slot, "erasing context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-            slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
+            slot.prompt.checkpoints.erase(drop);
         }
 
         // replace an existing checkpoint at the same n_tokens instead of appending a duplicate
@@ -4890,7 +4905,12 @@ private:
                     } else {
                         // skip ordinary mid-prompt checkpoints, unless the batch starts a user
                         // message or we are near the end of the prompt
-                        if (!is_user_start && !near_prompt_end) {
+                        // LLAMA_CHECKPOINT_EVERY=N: also every N tokens, so that an edit within a long message does not process all of it again
+                        static const char * env_every = getenv("LLAMA_CHECKPOINT_EVERY");
+                        static const int32_t every = env_every ? atoi(env_every) : 0;
+                        const int64_t n_last_ckpt = slot.prompt.checkpoints.empty() ? 0 : slot.prompt.checkpoints.back()->n_tokens;
+                        const bool periodic = every > 0 && n_tokens_start >= n_last_ckpt + every;
+                        if (!is_user_start && !near_prompt_end && !periodic) {
                             do_checkpoint = false;
                         }
                     }

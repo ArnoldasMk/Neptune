@@ -903,6 +903,7 @@ void process_shaders() {
 
     string_to_spv("topk_argsort_f32", "topk_argsort.comp", {{"A_TYPE", "float"}});
     string_to_spv("topk_nary_search_f32", "topk_nary_search.comp", {{"A_TYPE", "float"}});
+    string_to_spv("topk_ordered_f32", "topk_ordered.comp", {});
     string_to_spv("topk_radix_select_f32", "topk_radix_select.comp", {{"A_TYPE", "float"}});
     string_to_spv("topk_radix_select_f32_subgroup", "topk_radix_select.comp", {{"A_TYPE", "float"}, {"USE_SUBGROUPS", "1"}});
 
@@ -935,6 +936,19 @@ void process_shaders() {
     string_to_spv("count_experts_subgroup", "count_experts.comp", merge_maps(base_dict, {{"DST_TYPE", "float"}, {"USE_SUBGROUPS", "1"}}));
     string_to_spv("count_experts_bf16", "count_experts.comp", merge_maps(base_dict, {{"DST_TYPE", "uint16_t"}}));
     string_to_spv("count_experts_subgroup_bf16", "count_experts.comp", merge_maps(base_dict, {{"DST_TYPE", "uint16_t"}, {"USE_SUBGROUPS", "1"}}));
+
+    string_to_spv("cache_assign",   "cache_assign.comp", {});
+    string_to_spv("cache_book",     "cache_book.comp",   {});
+    string_to_spv("cache_fill_v4",  "cache_fill.comp",   {{"UNIT", "uvec4"}, {"UNIT_SIZE", "16"}});
+    string_to_spv("cache_fill_u32", "cache_fill.comp",   {{"UNIT", "uint"},  {"UNIT_SIZE", "4"}});
+    string_to_spv("gdp_step",       "gdp_step.comp",     {});
+    string_to_spv("cell_mask",      "cell_mask.comp",    {});
+    string_to_spv("hc_read",        "hc_read.comp",      {});
+    string_to_spv("hc_write",       "hc_write.comp",     {});
+    string_to_spv("host_call",      "host_call.comp",    {});
+    string_to_spv("host_wait",      "host_wait.comp",    {});
+    string_to_spv("host_add_v4",    "host_add.comp",     {{"UNIT", "vec4"},  {"UNIT_SIZE", "16"}});
+    string_to_spv("host_add_f32",   "host_add.comp",     {{"UNIT", "float"}, {"UNIT_SIZE", "4"}});
 
     for (std::string dim_str : {"", "_3d"}) {
         for (bool bda : {false, true}) {
@@ -977,6 +991,7 @@ void process_shaders() {
             li_dict.insert({{"FLOAT_TYPE", "float"}, {"FLOAT_TYPEV4", "vec4"}});
         }
         string_to_spv("lightning_indexer_f32", "lightning_indexer.comp", li_dict, fp16);
+        string_to_spv("lightning_indexer_few_f32", "lightning_indexer_few.comp", li_dict, fp16);
     }
 
     string_to_spv("rwkv_wkv7_f32", "wkv7.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
