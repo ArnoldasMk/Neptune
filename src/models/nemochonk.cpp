@@ -2,7 +2,6 @@
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
-#include "llama-moe-cache.h"
 
 void llama_model_nemochonk::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,  hparams.f_norm_rms_eps);
@@ -244,10 +243,6 @@ llama_model_nemochonk::graph::graph(const llm_graph_params & params) :
     }
     res->t_logits = build_lora_mm(output, x);
     cb(res->t_logits, "result_output", -1);
-    if (moe_cache != nullptr) {
-        ggml_build_forward_expand(gf, res->t_logits);
-        moe_cache->build_flush(*this);
-    }
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybrid * inp) {

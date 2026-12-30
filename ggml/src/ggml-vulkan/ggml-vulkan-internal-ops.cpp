@@ -48,31 +48,6 @@ static bool ggml_vk_cache_state_supported(
         ggml_nelements(lru) >= 4*n_slots + 2*n_class + 4;
 }
 
-// ggml_internal_cache_flush: the last node of a graph with lookups whose copies come after the graph (cache_assign with fills). The copies
-// run on the second queue while the next graph computes, then the lookups can use them. In place on any tensor that the host does not read.
-// src: a, map, fills [2*VK_CACHE_N_FILL, n_layer, 2], the experts on the device of up to 4 tensors.
-// parameters: the address of int64 { n, then n times: layer, the host address of the experts of each tensor }, 1 for the last one of a graph
-//
-// The lists of fills are used in turn: a graph writes one while the copies of the graph before read the other.
-#define VK_CACHE_N_FILL    8
-#define VK_CACHE_MAX_FLUSH 4 // of a graph
-
-struct vk_cache_flush {
-    vk::Semaphore done;    // number of graphs that are done
-    vk::Semaphore copied;  // number of graphs whose copies are done
-    uint64_t      n = 0;   // flushes so far
-    uint32_t      side  = 0; // of the lists, for the graph that is recorded
-    uint32_t      i_op  = 0; // flushes of this graph so far
-    vk::CommandPool    pool;
-    vk::CommandBuffer  buf[2][VK_CACHE_MAX_FLUSH];
-    vk::DescriptorPool desc_pool;
-    vk::DescriptorSet  desc; // the shaders use addresses, but the layout has a buffer
-};
-
-static uint32_t ggml_vk_cache_flush_side(const ggml_backend_vk_context * ctx) {
-    return ctx->cache_flush != nullptr ? ctx->cache_flush->side : 0;
-}
-
 static bool ggml_vk_cache_assign_supported(const vk_device & device, const ggml_tensor * op) {
     const ggml_tensor * ids = op->src[0];
     if (ids == nullptr || op->src[1] == nullptr || !ggml_vk_cache_state_supported(device, op, op->src[1], op->src[2], op->src[3], op->src[4], op->src[5], op->src[6])) {
@@ -111,7 +86,6 @@ static void ggml_vk_cache_assign(ggml_backend_vk_context * ctx, vk_context & sub
         ggml_vk_tensor_bda(ctx, ids), ggml_vk_tensor_bda(ctx, dst), ggml_vk_tensor_bda(ctx, dst->src[1]), ggml_vk_tensor_bda(ctx, dst->src[2]),
         ggml_vk_tensor_bda(ctx, crf), ggml_vk_tensor_bda(ctx, dst->src[4]), ggml_vk_tensor_bda(ctx, dst->src[5]), ggml_vk_tensor_bda(ctx, decay),
         carry != nullptr ? ggml_vk_tensor_bda(ctx, carry) : 0,
-        dst->src[8] != nullptr ? ggml_vk_tensor_bda(ctx, dst->src[8]) + (ggml_vk_cache_flush_side(ctx)*crf->ne[1] + dst->op_params[GGML_INTERNAL_OP_PARAMS])*2*VK_CACHE_N_FILL*sizeof(int32_t) : 0,
         dst->op_params[GGML_INTERNAL_OP_PARAMS + 0], dst->op_params[GGML_INTERNAL_OP_PARAMS + 1], (int32_t) crf->ne[0],
         n_class, (int32_t) (decay->ne[0] - n_class), (int32_t) ggml_nelements(ids), (int32_t) ggml_nrows(ids),
         carry != nullptr ? dst->op_params[GGML_INTERNAL_OP_PARAMS + 3] : 0, carry != nullptr ? dst->op_params[GGML_INTERNAL_OP_PARAMS + 4] : 0,
@@ -807,130 +781,6 @@ void ggml_vk_stream_free(ggml_backend_vk_context * ctx) {
     ctx->stream = nullptr;
 }
 
-static bool ggml_vk_cache_flush_supported(const vk_device & device, const ggml_tensor * op) {
-    const ggml_tensor * map   = op->src[1];
-    const ggml_tensor * fills = op->src[2];
-    return !device->single_queue && device->transfer_queue && device->transfer_queue->handle != device->compute_queue->handle && device->pipeline_cache_commit != nullptr &&
-        map != nullptr && map->type == GGML_TYPE_I32 && ggml_is_contiguous(map) &&
-        fills != nullptr && fills->type == GGML_TYPE_I32 && ggml_is_contiguous(fills) && ggml_nelements(fills) == 4*VK_CACHE_N_FILL*map->ne[1] && op->src[3] != nullptr;
-}
-
-void ggml_vk_cache_flush_wait(ggml_backend_vk_context * ctx) {
-    if (ctx->cache_flush != nullptr && ctx->cache_flush->n > 0) {
-        ggml_vk_synchronize(ctx);
-        VK_CHECK(ctx->device->device.waitSemaphores(vk::SemaphoreWaitInfo { {}, 1, &ctx->cache_flush->copied, &ctx->cache_flush->n }, UINT64_MAX), "cache_flush wait", ctx->device);
-    }
-}
-
-static void ggml_vk_cache_flush(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
-    vk::Device dev = ctx->device->device;
-    // both pipelines have the layout of an op with one buffer
-    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_cache_fill_v4, 1);
-    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_cache_commit, 1);
-
-    if (ctx->cache_flush == nullptr) {
-        ctx->cache_flush = new vk_cache_flush;
-        vk_cache_flush & cf = *ctx->cache_flush;
-        vk::SemaphoreTypeCreateInfo type_info { vk::SemaphoreType::eTimeline, 0 };
-        vk::SemaphoreCreateInfo info {};
-        info.setPNext(&type_info);
-        cf.done   = dev.createSemaphore(info);
-        cf.copied = dev.createSemaphore(info);
-        cf.pool   = dev.createCommandPool({ vk::CommandPoolCreateFlagBits::eResetCommandBuffer, ctx->device->transfer_queue->queue_family_index });
-        const auto bufs = dev.allocateCommandBuffers({ cf.pool, vk::CommandBufferLevel::ePrimary, 2*VK_CACHE_MAX_FLUSH });
-        std::copy(bufs.begin(), bufs.end(), &cf.buf[0][0]);
-        const vk::DescriptorPoolSize pool_size { vk::DescriptorType::eStorageBuffer, MAX_PARAMETER_COUNT };
-        cf.desc_pool = dev.createDescriptorPool({ {}, 1, pool_size });
-        cf.desc      = dev.allocateDescriptorSets({ cf.desc_pool, 1, &ctx->device->dsl })[0];
-        const vk_subbuffer map = ggml_vk_tensor_subbuffer(ctx, dst->src[1], true);
-        const vk::DescriptorBufferInfo buf_info { map.buffer->buffer, 0, VK_WHOLE_SIZE };
-        dev.updateDescriptorSets({ vk::WriteDescriptorSet { cf.desc, 0, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &buf_info } }, {});
-    }
-    vk_cache_flush & cf = *ctx->cache_flush;
-
-    GGML_ASSERT(cf.i_op < VK_CACHE_MAX_FLUSH);
-    // the lists of the next graph and the command buffers of this one must be free
-    if (cf.n > 0 && cf.i_op == 0) {
-        const uint64_t value = cf.n;
-        VK_CHECK(dev.waitSemaphores(vk::SemaphoreWaitInfo { {}, 1, &cf.copied, &value }, UINT64_MAX), "cache_flush wait", ctx->device);
-    }
-
-    const ggml_tensor * map   = dst->src[1];
-    const ggml_tensor * fills = dst->src[2];
-    const int64_t n_layer     = map->ne[1];
-    const uint64_t fills_addr = ggml_vk_tensor_bda(ctx, fills) + cf.side*n_layer*2*VK_CACHE_N_FILL*sizeof(int32_t);
-
-    int n_tensors = 0;
-    while (n_tensors < 4 && dst->src[3 + n_tensors] != nullptr) {
-        n_tensors++;
-    }
-
-    vk::CommandBuffer buf = cf.buf[cf.side][cf.i_op];
-    buf.begin(vk::CommandBufferBeginInfo { vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
-    vk_pipeline & fill = ctx->device->pipeline_cache_fill_v4;
-    buf.bindPipeline(vk::PipelineBindPoint::eCompute, fill->pipeline);
-    buf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, fill->layout, 0, { cf.desc }, {});
-    const int64_t * job = (const int64_t *) ggml_vk_internal_address(dst, 0);
-    const int64_t   n   = *job++;
-    for (int64_t i = 0; i < n; ++i) {
-        const int64_t il = *job++;
-        for (int t = 0; t < n_tensors; ++t) {
-            const ggml_tensor * rows = dst->src[3 + t];
-            const uint64_t host = ggml_vk_host_bda(ctx->device, (const void *) (intptr_t) *job++);
-            GGML_ASSERT(host != 0 && ((host | ggml_vk_tensor_bda(ctx, rows) | rows->nb[2]) & 15) == 0);
-            const vk_op_cache_fill_push_constants pc = {
-                fills_addr + il*2*VK_CACHE_N_FILL*sizeof(int32_t), host, ggml_vk_tensor_bda(ctx, rows), rows->nb[2], VK_CACHE_N_FILL, (uint32_t) (rows->nb[2]/16),
-            };
-            buf.pushConstants(fill->layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
-            buf.dispatch(VK_CACHE_FILL_WG, 1, 1);
-        }
-    }
-    const vk::MemoryBarrier barrier { vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite };
-    buf.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader, {}, { barrier }, {}, {});
-    vk_pipeline & commit = ctx->device->pipeline_cache_commit;
-    const vk_op_cache_commit_push_constants pc = { ggml_vk_tensor_bda(ctx, map), fills_addr, (int32_t) map->ne[0], (int32_t) n_layer };
-    buf.bindPipeline(vk::PipelineBindPoint::eCompute, commit->pipeline);
-    buf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, commit->layout, 0, { cf.desc }, {});
-    buf.pushConstants(commit->layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
-    buf.dispatch(CEIL_DIV((uint32_t) n_layer*VK_CACHE_N_FILL, 64), 1, 1);
-    buf.end();
-
-    const uint64_t value = ++cf.n;
-    // the submission of the graph ends with this node
-    subctx->s->signal_semaphores.push_back({ cf.done, value });
-    vk::TimelineSemaphoreSubmitInfo tl_info { 1, &value, 1, &value };
-    const vk::PipelineStageFlags stage = vk::PipelineStageFlagBits::eComputeShader;
-    vk::SubmitInfo info { 1, &cf.done, &stage, 1, &buf, 1, &cf.copied };
-    info.setPNext(&tl_info);
-    ctx->device->transfer_queue->handle->submit({ info }, {});
-    cf.i_op++;
-    if (dst->op_params[GGML_INTERNAL_OP_PARAMS + 2] != 0) {
-        cf.side ^= 1;
-        cf.i_op  = 0;
-    }
-    if (ctx->active_capture_graph) {
-        ctx->active_capture_graph->disabled = true;
-    }
-}
-
-void ggml_vk_cache_flush_free(ggml_backend_vk_context * ctx) {
-    if (ctx->cache_flush == nullptr) {
-        return;
-    }
-    vk::Device dev = ctx->device->device;
-    dev.waitIdle();
-    dev.destroyCommandPool(ctx->cache_flush->pool);
-    dev.destroyDescriptorPool(ctx->cache_flush->desc_pool);
-    dev.destroySemaphore(ctx->cache_flush->done);
-    dev.destroySemaphore(ctx->cache_flush->copied);
-    delete ctx->cache_flush;
-    ctx->cache_flush = nullptr;
-}
-
-bool ggml_vk_internal_op_is_cache_flush(const ggml_tensor * node) {
-    return ggml_vk_internal_op_is(node, "ggml_internal_cache_flush");
-}
-
 bool ggml_vk_internal_op_is_stream_acquire(const ggml_tensor * node) {
     return ggml_vk_internal_op_is(node, "ggml_internal_stream_acquire");
 }
@@ -962,9 +812,6 @@ bool ggml_vk_internal_op_is_cache_fill(const ggml_tensor * node) {
 std::vector<const ggml_tensor *> ggml_vk_internal_op_writes(const ggml_tensor * node) {
     if (ggml_vk_internal_op_is(node, "ggml_internal_cache_assign")) {
         if (node->src[7] != nullptr) {
-            if (node->src[8] != nullptr) {
-                return { node->src[1], node->src[2], node->src[3], node->src[4], node->src[7], node->src[8] }; // and carry, fills
-            }
             return { node->src[1], node->src[2], node->src[3], node->src[4], node->src[7] }; // and carry
         }
         return { node->src[1], node->src[2], node->src[3], node->src[4] }; // map, lru, crf, last_use
@@ -989,7 +836,6 @@ static const ggml_vk_internal_op ggml_vk_internal_ops[] = {
     { "ggml_internal_cache_book",   ggml_vk_cache_book_supported,   ggml_vk_cache_book   },
     { "ggml_internal_cache_fill",   ggml_vk_cache_fill_supported,   ggml_vk_cache_fill   },
     { "ggml_internal_gdp_step",     ggml_vk_gdp_step_supported,     ggml_vk_gdp_step     },
-    { "ggml_internal_cache_flush",  ggml_vk_cache_flush_supported,  ggml_vk_cache_flush  },
     { "ggml_internal_cell_mask",    ggml_vk_cell_mask_supported,    ggml_vk_cell_mask    },
     { "ggml_internal_hc_read",      ggml_vk_hc_read_supported,      ggml_vk_hc_read      },
     { "ggml_internal_hc_write",     ggml_vk_hc_write_supported,     ggml_vk_hc_write     },
