@@ -44,7 +44,7 @@ def main():
     ap.add_argument("--tag", required=True); ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--depths", default="4096,32768,65536,120000"); ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--tests", default="gen,prompt"); ap.add_argument("--gen", type=int, default=128); ap.add_argument("--new", type=int, default=2048)
-    ap.add_argument("--save"); ap.add_argument("--load"); ap.add_argument("--port", type=int, default=8911); ap.add_argument("--max-wait", type=float, default=90); ap.add_argument("--max-other", type=float, default=5); ap.add_argument("--tries", type=int, default=4)
+    ap.add_argument("--save"); ap.add_argument("--load"); ap.add_argument("--port", type=int, default=8911); ap.add_argument("--max-wait", type=float, default=90); ap.add_argument("--max-other", type=float, default=6); ap.add_argument("--tries", type=int, default=4)
     ap.add_argument("--text", default="bench/data/deep.txt"); ap.add_argument("--hook", help="command run during the last generation of a depth")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     a = ap.parse_args(); cmd = a.cmd[1:] if a.cmd[0] == "--" else a.cmd
@@ -83,7 +83,7 @@ def main():
         def timed(depth, test, run, tokens, n):
             # a run that other programs disturbed is kept in the CSV and repeated
             for attempt in range(1 if test == "fill" else a.tries):
-                cool_down(); wait_quiet(4.0, a.max_wait); w0, b0, p0 = time.time(), busy_ticks(), proc_ticks(srv.pid); c = Clocks(); c.start()
+                cool_down(); wait_quiet(5.0, a.max_wait); w0, b0, p0 = time.time(), busy_ticks(), proc_ticks(srv.pid); c = Clocks(); c.start()
                 res = ask(tokens, n); r = record(depth, test, run, res, c.stop(), w0, b0, p0)
                 if r["other_cores"] <= a.max_other: break
                 print(f"    disturbed: {r['other_cores']} other cores, {r['gen_tps'] if test == 'gen' else r['prompt_tps']} tok/s", flush=True)

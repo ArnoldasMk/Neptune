@@ -1,34 +1,29 @@
 # State (read this first after a restart)
 
-The overnight run of 2026-12-29 is finished. Report: `docs/MORNING.md`. Nothing is running.
+Second overnight run, 30 December 2026. New hard requirement: 128K context. Target of the user: 30 tok/s generation at 120K.
+Work is on branch `phase5-128k` (worktree `wt/c128`), scripts and docs on branch `bench-2` (main folder). Nothing pushed, nothing merged.
 
 ## Done
 
-- Phase 0 and 1: `docs/hardware.md`, `docs/results.md`, `docs/decisions.md`
-- Phase 2: #34984 on `phase2-vulkan-cache`, #34968 on `phase2-cpu-share`
-- Phase 3: job splitting on `phase3-split-submit`, Tensor Vega review in `docs/tensor-vega-review.md`, patch 0003 on `phase3-tensor-vega`
-- Phase 4: expert kernel on `phase4-avx2`, experts split over the NUMA nodes on `neptune-next`
-- Everything that helped is on `neptune-next` (worktree `wt/next`). It is not merged into `neptune`
+- 224 GB of RAM noted everywhere. Memory test: 104 GiB, 20 passes, no error. RAM still runs at 2400 MT/s after XMP was turned off, as before
+- Generation: host experts overlap with the mixer, device waits for the host with a limit, inputs in the command buffer, fused GDP and
+  residual ops, faster sparse attention
+- Prompts: compute buffer is no longer reallocated (that was the slow first prompt), experts streamed on a second queue, attention in chunks
+- Context reuse: append, edit, restart work (`bench/reuse.py`). `LLAMA_CHECKPOINT_EVERY` for edits within a long message
+- MTP works (head in `models-local/mtp-*.gguf`), but was slower than no draft so far
 
 ## Open
 
-- `-ngl 0` runs and the compiler comparison (track B2, B3)
-- Overlap uploads with GPU compute for prompts (phase 3.2)
-- Prefetch of predicted experts by the idle CPU (`docs/ideas-veltra-strata.md`)
-- Why the first long prompt after a start is slower (107 against 167 tok/s)
-- `GGML_VK_HOST_CALL_EVENTS=2` is written but not tested. It can cause a GPU reset if the server is killed: only with the user present
+- MTP again with `LLAMA_MTP_DEFER` and the new balance, n-gram drafts on code edits
+- Quality at 128K: `bench/needle.sh q8 wt/c128`, `KV=f16 bench/needle.sh f16 wt/c128`, `bench/needle.py compare f16 q8`
+- Stock llama.cpp with its best settings against this branch, 5 alternating runs
+- PolyStrata: the gfx900 port of the user has an older base without NemoChonk
+- Slow 32 GB range of node 0
 
-## How to work with it
+## Traps
 
-```
-bench/serve.sh                              # best configuration on port 8080
-bench/preload.sh                            # spreads the model over nodes 0 and 2, before every baseline (memory-mapped) run
-T=16 UB=256 bench/run.sh TAG gen,4k 3 . --  # timed run; the 4th argument is the tree: . or wt/next, wt/tv, wt/p2 ...
-bench/build.sh $PWD/wt/next                 # rebuild a tree
-bench/quality.py save NAME --env K=V -- <server command> ; bench/quality.py compare base NAME
-python3 bench/report.py                     # rebuilds the table in docs/results.md
-```
-
-- If `logs/GPU_STOP` exists, a GPU fault happened. Read it before any GPU work.
-- Loading with `-lm none` moves the page cache to node 0 over time. Run `bench/preload.sh` again before a baseline.
-- Never wait with `pgrep -f <text>`: it matches its own shell.
+- After the reboot the Vega is card2. Scripts find it by vendor
+- Never `pkill -f` or `pgrep -f` with a text that is in the own command line. Kill by PID
+- KiCad jobs of the user run at times. deep.py and spec.py wait and repeat disturbed runs
+- Rebuilding a tree while a run uses it mixes versions: `bench/freeze.sh <tree> <name>` makes a copy
+- If VRAM is over-full, the driver silently moves a buffer to system memory and everything gets 2 to 10 times slower. Look at `gtt_mib` in `logs/*.temps`

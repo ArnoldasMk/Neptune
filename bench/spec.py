@@ -28,10 +28,10 @@ try:
     refs = json.load(open(f"bench/quality/spec-{ref}.json")) if os.path.exists(f"bench/quality/spec-{ref}.json") else {}
     for k, p in P.items():
         for attempt in range(4):
-            cool_down(); wait_quiet(4.0, 90); w0, b0, p0 = time.time(), busy_ticks(), proc_ticks(s.pid)
+            cool_down(); wait_quiet(5.0, 90); w0, b0, p0 = time.time(), busy_ticks(), proc_ticks(s.pid)
             r = req("/completion", dict(prompt=p, n_predict=n, temperature=0, seed=1, ignore_eos=True, cache_prompt=False, return_tokens=True)); t = r["timings"]
             other = ((busy_ticks() - b0) - (proc_ticks(s.pid) - p0)) / HZ / (time.time() - w0)
-            if other <= 5: break
+            if other <= 6: break
         tok = r["tokens"]; out[k] = tok
         d = refs.get(k); diff = "" if d is None else "same text" if d[:len(tok)] == tok[:len(d)] else f"differs at token {next(j for j, (a, b) in enumerate(zip(d, tok)) if a != b)}"
         dn, da = t.get("draft_n", 0), t.get("draft_n_accepted", 0)
