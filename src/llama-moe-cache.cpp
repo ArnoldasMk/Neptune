@@ -13,6 +13,7 @@
 #include "ggml-cpu.h"
 
 #include <algorithm>
+#include <chrono>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -1250,17 +1251,23 @@ struct llama_moe_cache::impl {
     int32_t  stream_ig     = -1; // group whose banks are used
     bool     stream_dirty  = false; // the banks do not hold the experts of the cache
     mutable const ggml_tensor * stream_dep = nullptr; // input of the experts that are being built
+    impl *   stream_parent = nullptr; // a draft context without room of its own uses the banks of the cache of its target, they never compute at the same time
+
+    impl & stream_owner() { return stream_parent ? *stream_parent : *this; }
+    const impl & stream_owner() const { return stream_parent ? *stream_parent : *this; }
+    const group & stream_group() const { return stream_owner().groups[stream_owner().stream_ig]; }
 
     // tells before each compute that the banks are overwritten
     struct stream_input : public llm_graph_input_i {
         stream_input(impl * cache) : cache(cache) {}
         void set_input(const llama_ubatch * ubatch) override {
             GGML_UNUSED(ubatch);
-            if (!cache->stream_dirty) {
+            impl & owner = cache->stream_owner();
+            if (!owner.stream_dirty) {
                 // the use statistics are on the device
-                cache->download(cache->groups[cache->stream_ig]);
+                owner.download(owner.groups[owner.stream_ig]);
             }
-            cache->stream_dirty = true;
+            owner.stream_dirty = true;
         }
         bool can_reuse(const llm_graph_params & params) override {
             GGML_UNUSED(params);
@@ -1291,7 +1298,7 @@ struct llama_moe_cache::impl {
 
     // w: host experts, ip: their bank. The bank holds them from this node on
     ggml_tensor * build_stream_acquire(ggml_context * ctx, const ggml_tensor * w, int ip, ggml_tensor * dep) const {
-        ggml_tensor * res = ggml_custom_inplace(ctx, groups[stream_ig].banks[ip], &dep, 1, nullptr, 1, const_cast<char *>("ggml_internal_stream_acquire"));
+        ggml_tensor * res = ggml_custom_inplace(ctx, stream_group().banks[ip], &dep, 1, nullptr, 1, const_cast<char *>("ggml_internal_stream_acquire"));
         const int64_t params[2] = { (intptr_t) w->data, (int64_t) ggml_nbytes(w) };
         memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS], params, sizeof(params));
         return res;
@@ -1302,14 +1309,14 @@ struct llama_moe_cache::impl {
                 layer.gate_exps != nullptr || layer.gate_up_exps != nullptr || layer.biases || !g.loras->empty() || g.cparams.cb_eval != nullptr) {
             return false;
         }
-        const group & sg = groups[stream_ig];
+        const group & sg = stream_group();
         const ggml_tensor * ws[2] = { layer.up_exps, layer.down_exps };
         for (int ip = 0; ip < 2; ++ip) {
             if (ws[ip]->type != sg.banks[ip]->type || ws[ip]->nb[2] != sg.banks[ip]->nb[2] || ws[ip]->ne[2] > sg.banks[ip]->ne[2] || ws[ip]->ne[0] != sg.banks[ip]->ne[0] ||
                     ws[ip]->buffer == nullptr || !ggml_backend_buffer_is_host(ws[ip]->buffer)) {
                 return false;
             }
-            if (ws[ip]->data != nullptr && !ggml_backend_supports_op(devices[sg.id].backend, build_stream_acquire(g.ctx0, ws[ip], ip, sg.banks[ip]))) {
+            if (ws[ip]->data != nullptr && !ggml_backend_supports_op(backend(layer.il), build_stream_acquire(g.ctx0, ws[ip], ip, sg.banks[ip]))) {
                 return false;
             }
         }
@@ -3532,6 +3539,14 @@ std::vector<ggml_tensor *> llama_moe_cache::get_experts_all(const ggml_tensor * 
     return res;
 }
 
+void llama_moe_cache::stream_share(llama_moe_cache & parent) {
+    if (pimpl->stream_ig < 0 && parent.pimpl->stream_ig >= 0) {
+        pimpl->stream_parent = parent.pimpl.get();
+        pimpl->stream_min    = parent.pimpl->stream_min;
+        LLAMA_LOG_INFO("%s: ubatches of at least %u tokens stream the experts through the cache of the target\n", __func__, pimpl->stream_min);
+    }
+}
+
 bool llama_moe_cache::streaming() const {
     return pimpl->stream_dep != nullptr;
 }
@@ -3539,7 +3554,7 @@ bool llama_moe_cache::streaming() const {
 ggml_tensor * llama_moe_cache::build_stream_mul_mat_id(const llm_graph_context & g, const ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids, int32_t il) const {
     const auto * b = pimpl->find_binding(w, il);
     GGML_ASSERT(b != nullptr);
-    ggml_backend_t backend = pimpl->devices[pimpl->groups[pimpl->stream_ig].id].backend;
+    ggml_backend_t backend = pimpl->backend(il);
     ggml_tensor * experts = pimpl->build_stream_acquire(g.ctx0, w, b->ip, cur);
     ggml_backend_sched_set_tensor_backend(g.sched, experts, backend);
     ggml_tensor * res = ggml_mul_mat_id(g.ctx0, experts, cur, ids);

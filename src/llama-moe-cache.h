@@ -74,6 +74,9 @@ public:
     // the experts of w in the caches of all devices
     std::vector<ggml_tensor *> get_experts_all(const ggml_tensor * w) const;
 
+    // large ubatches of a draft context stream their experts through the cache of the target, if this one has no room for all experts of a layer
+    void stream_share(llama_moe_cache & parent);
+
     // true while build_experts builds the experts of a layer that streams them, see llama_moe_cache_lookup::stream
     bool streaming() const;
 

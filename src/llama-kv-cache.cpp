@@ -3350,6 +3350,14 @@ uint32_t llama_kv_cache_context::get_n_kv() const {
     return n_kv;
 }
 
+bool llama_kv_cache::is_prefix() const {
+    return n_seq_max == 1 && n_stream == 1 && swa_type == LLAMA_SWA_TYPE_NONE && v_cells[0].is_prefix();
+}
+
+bool llama_kv_cache_context::is_prefix() const {
+    return kv->is_prefix();
+}
+
 uint32_t llama_kv_cache_context::get_n_kv_rows() const {
     return n_kv_rows;
 }

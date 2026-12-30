@@ -1211,6 +1211,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_cache_fill_u32;
     vk_pipeline pipeline_gdp_step;
     vk_pipeline pipeline_cell_mask;
+    vk_pipeline pipeline_cell_mask_prefix;
     vk_pipeline pipeline_hc_read;
     vk_pipeline pipeline_hc_write;
     vk_pipeline pipeline_host_call;

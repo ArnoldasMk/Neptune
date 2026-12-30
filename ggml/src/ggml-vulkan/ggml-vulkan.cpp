@@ -4967,7 +4967,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_v4,  "cache_fill_v4",  cache_fill_v4_len,  cache_fill_v4_data,  "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_u32, "cache_fill_u32", cache_fill_u32_len, cache_fill_u32_data, "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_host_call,      "host_call",      host_call_len,      host_call_data,      "main", 1, sizeof(vk_op_host_call_push_constants),    {1, 1, 1}, {}, 1);
-        ggml_vk_create_pipeline(device, device->pipeline_cell_mask, "cell_mask", cell_mask_len, cell_mask_data, "main", 1, sizeof(vk_op_cell_mask_push_constants), {1, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_cell_mask, "cell_mask", cell_mask_len, cell_mask_data, "main", 1, sizeof(vk_op_cell_mask_push_constants), {1, 1, 1}, {0}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_cell_mask_prefix, "cell_mask_prefix", cell_mask_len, cell_mask_data, "main", 1, sizeof(vk_op_cell_mask_push_constants), {1, 1, 1}, {1}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_hc_write, "hc_write", hc_write_len, hc_write_data, "main", 1, sizeof(vk_op_hc_write_push_constants), {1, 1, 1}, {}, 1);
         if (device->subgroup_arithmetic && device->subgroup_require_full_support) {
             ggml_vk_create_pipeline(device, device->pipeline_hc_read, "hc_read", hc_read_len, hc_read_data, "main", 1, sizeof(vk_op_hc_read_push_constants), {1, 1, 1}, {12}, 1, true, true); // 12*256 = 3072 columns
@@ -19146,6 +19147,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
     // Also submit at least every 100 nodes, in case there are workloads without heavy compute.
     uint32_t submitted_nodes = 0;
     uint32_t submit_count = 0;
+    bool     seen_host_call = false;
     uint64_t batch_flops = 0;
     uint64_t total_flops = 0;
     uint64_t flops_cap = 200'000'000'000ULL;
@@ -19227,8 +19229,10 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             // and before the first node that takes the result of a host call: the nodes before it do not wait for the function
             const bool host_gate = ctx->host_call_pending &&
                 (ggml_vk_internal_op_reads_host_call(cgraph->nodes[i]) || ggml_vk_internal_op_is_host_call(cgraph->nodes[i]));
+            // with calls that the device waits for, the first submissions keep it busy until all the others are recorded: make them one
+            const bool far_ahead = seen_host_call && submit_count >= 3 && ggml_vk_host_call_device_waits(ctx);
             const bool stream_acquire = has_stream && ggml_vk_internal_op_is_stream_acquire(cgraph->nodes[i]);
-            if (submitted_nodes > 0 && ((host_gate && !ggml_vk_host_call_device_waits(ctx)) || stream_acquire || (flops_per_submit != 0 && batch_flops + node_flops >= flops_per_submit))) {
+            if (submitted_nodes > 0 && ((host_gate && !ggml_vk_host_call_device_waits(ctx)) || stream_acquire || (!far_ahead && flops_per_submit != 0 && batch_flops + node_flops >= flops_per_submit))) {
                 vk_context flush_ctx = ggml_vk_get_compute_ctx(ctx);
                 ggml_vk_ctx_end(flush_ctx);
                 flush_ctx->exit_tensor_idx = -1;
@@ -19542,10 +19546,12 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
 
         // when the device waits for the calls, the commands are recorded far ahead: fewer and larger submissions
         const uint32_t max_nodes = ggml_vk_host_call_device_waits(ctx) ? ctx->device->max_nodes_per_submit*8 : ctx->device->max_nodes_per_submit;
-        bool submit = (submitted_nodes >= max_nodes) ||
-                      (flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
+        seen_host_call = seen_host_call || host_call;
+        const bool far_ahead = seen_host_call && submit_count >= 3 && ggml_vk_host_call_device_waits(ctx);
+        bool submit = (!far_ahead && submitted_nodes >= max_nodes) ||
+                      (!far_ahead && flops_per_submit != 0 && batch_flops >= flops_per_submit) ||
                       (i + ctx->num_additional_fused_ops >= last_node) ||
-                      (almost_ready && !ctx->almost_ready_fence_pending) ||
+                      (!far_ahead && almost_ready && !ctx->almost_ready_fence_pending) ||
                       (submit_count == 0 && submitted_nodes >= 16) ||
                       (has_stream && ggml_vk_internal_op_is_stream_release(cgraph->nodes[i])) ||
                       (host_call && !ggml_vk_host_call_in_submission(ctx));

@@ -341,6 +341,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
 
     e = build_norm(e, l.nextn.enorm, nullptr, LLM_NORM_RMS, il);
     h = build_norm(h, l.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
+    build_mask_dev(inp);
     auto * x = build_lora_mm(l.nextn.eh_proj, ggml_concat(ctx0, e, h, 0));
     auto * cur = build_norm(x, l.attn_norm, nullptr, LLM_NORM_RMS, il);
     auto * residual = ggml_add(ctx0, x, build_mqa(inp, cur, il));
@@ -408,16 +409,57 @@ private:
     ggml_tensor * idxs;
 };
 
+// For a conversation without gaps the cell of the first token is enough: each token sees the cells up to its own
+class llm_graph_input_first_cell : public llm_graph_input_i {
+public:
+    llm_graph_input_first_cell(const llama_kv_cache_context * mctx, int64_t n_kv, int64_t n_tokens) : mctx(mctx), n_kv(n_kv), n_tokens(n_tokens) {
+        ggml_init_params params = { ggml_tensor_overhead(), nullptr, true };
+        ctx.reset(ggml_init(params));
+        idxs = ggml_new_tensor_1d(ctx.get(), GGML_TYPE_I64, n_tokens);
+        buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), ggml_backend_cpu_buffer_type()));
+    }
+
+    void set_input(const llama_ubatch * ubatch) override {
+        mctx->set_input_k_idxs(idxs, ubatch);
+        const int64_t * cells = (const int64_t *) idxs->data;
+        for (int64_t t = 1; t < n_tokens; ++t) {
+            GGML_ASSERT(cells[t] == cells[0] + t);
+        }
+        const int32_t first = (int32_t) cells[0];
+        ggml_backend_tensor_set(cell, &first, 0, sizeof(first));
+    }
+
+    bool can_reuse(const llm_graph_params & params) override {
+        mctx = static_cast<const llama_memory_hybrid_context *>(params.mctx)->get_attn();
+        return (int64_t) mctx->get_n_kv() == n_kv && params.ubatch.n_tokens == n_tokens && params.ubatch.n_seqs_unq == 1 && mctx->is_prefix();
+    }
+
+    ggml_tensor * cell = nullptr; // I32 [1]
+
+private:
+    const llama_kv_cache_context * mctx;
+    const int64_t n_kv;
+    const int64_t n_tokens;
+    ggml_context_ptr ctx;
+    ggml_backend_buffer_ptr buf;
+    ggml_tensor * idxs;
+};
+
 // LLAMA_NEMOCHONK_ATTN_CHUNK=N: large ubatches read the cache in chunks of N tokens. The scores of all tokens and cells are the largest
 // tensor of the graph. Each token reads only the cells that the indexer selects, not the whole cache.
 void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * inp) {
     static const char * env = getenv("LLAMA_NEMOCHONK_ATTN_CHUNK");
     attn_chunk = env != nullptr ? atoll(env) : 0;
-    if (attn_chunk <= 0 || n_tokens <= attn_chunk || !cparams.flash_attn || !loras->empty() || inp->get_attn()->self_attn_mask.rows != nullptr ||
+    const auto * mctx_attn = inp->mctx->get_attn();
+    // a graph without a memory state (reserve) gets the general form
+    const bool prefix = attn_chunk > 0 && ubatch.n_seqs_unq == 1 && !ubatch.is_pos_2d() && cparams.causal_attn && !hparams.use_alibi && mctx_attn->is_prefix();
+    if (attn_chunk <= 0 || (n_tokens <= attn_chunk && (!prefix || n_tokens > 4)) || !cparams.flash_attn || !loras->empty() || inp->get_attn()->self_attn_mask.rows != nullptr ||
             inp->get_attn()->self_attn_mask.raw->type != GGML_TYPE_F16 || inp->mctx->get_attn()->get_n_kv() <= 4*hparams.indexer_top_k) {
         return;
     }
-    for (int il = 0; il < n_layer; ++il) {
+    // the memory of an MTP context has only the layer of the head
+    const bool draft = cparams.ctx_type == LLAMA_CONTEXT_TYPE_MTP;
+    for (int il = draft ? n_layer : 0; il < (draft ? n_layer + 1 : n_layer); ++il) {
         if (!hparams.is_recr(il)) {
             const auto * mctx = inp->mctx->get_attn();
             if (mctx->get_k(ctx0, il)->ne[3] != 1 || mctx->get_k_scale(il) != nullptr || mctx->get_v_scale(il) != nullptr) {
@@ -425,6 +467,19 @@ void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * i
             }
         }
     }
+    if (prefix) {
+        auto first = std::make_unique<llm_graph_input_first_cell>(mctx_attn, mctx_attn->get_n_kv(), n_tokens);
+        first->cell = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1);
+        ggml_set_input(first->cell);
+        cb(first->cell, "first_cell", -1);
+        cell_order = first->cell;
+        if (build_cell_mask(0, 1) != nullptr) {
+            res->add_input(std::move(first));
+            return;
+        }
+        cell_order = nullptr;
+    }
+
     // a mask of all tokens and cells takes 256 KiB per token: make the rows of each chunk on the device
     if (ubatch.n_seqs_unq == 1 && !ubatch.is_pos_2d() && cparams.causal_attn && !hparams.use_alibi) {
         const auto * mctx = inp->mctx->get_attn();
@@ -449,14 +504,15 @@ void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * i
 
 // rows [t0, t0 + n) of the mask, nullptr if the device cannot make them
 ggml_tensor * llama_model_nemochonk::graph::build_cell_mask(int64_t t0, int64_t n) const {
-    const ggml_tensor * w = model.output != nullptr ? model.output : nullptr;
+    ggml_tensor * w = model.output != nullptr ? model.output : cparams.ctx_embd != nullptr ? llama_get_model(cparams.ctx_embd)->output : nullptr;
     if (w == nullptr || w->buffer == nullptr) {
         return nullptr;
     }
     ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(w->buffer));
     // the weight keeps the op on its device
-    ggml_tensor * args[] = { cell_order, model.output };
-    ggml_tensor * mask = ggml_custom_4d(ctx0, GGML_TYPE_F16, cell_order->ne[0], n, 1, 1, args, 2, nullptr, 1, const_cast<char *>("ggml_internal_cell_mask"));
+    ggml_tensor * args[] = { cell_order, w };
+    const int64_t n_kv = static_cast<const llama_memory_hybrid_context *>(mctx)->get_attn()->get_n_kv();
+    ggml_tensor * mask = ggml_custom_4d(ctx0, GGML_TYPE_F16, n_kv, n, 1, 1, args, 2, nullptr, 1, const_cast<char *>("ggml_internal_cell_mask"));
     mask->op_params[GGML_INTERNAL_OP_PARAMS] = (int32_t) t0;
     return dev != nullptr && ggml_backend_dev_supports_op(dev, mask) ? mask : nullptr;
 }
@@ -495,6 +551,9 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
             auto * scores = ggml_lightning_indexer(ctx0, rows_of(idx.first, 2), keys, rows_of(idx.second, 1), cell_order ? build_cell_mask(i, n) : rows_of(mask_dev, 1));
             cb(scores, "indexer_score", il);
             auto * top_k = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
+            if (n <= 4) {
+                ggml_top_k_set_ordered(top_k);
+            }
             cb(top_k, "indexer_top_k", il);
             auto * rows  = build_rows_in_cell_order(ctx0, top_k, n);
             // the score of a masked cell is -INF: 0 for the others

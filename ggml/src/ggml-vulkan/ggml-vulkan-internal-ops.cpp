@@ -601,19 +601,20 @@ static void ggml_vk_gdp_step(ggml_backend_vk_context * ctx, vk_context & subctx,
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_gdp_step, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H, 1, 1 });
 }
 
-// ggml_internal_cell_mask: src first [n_kv]
+// ggml_internal_cell_mask: src first [n_kv], or the cell of token 0 [1]
 static bool ggml_vk_cell_mask_supported(const vk_device & device, const ggml_tensor * op) {
     const ggml_tensor * first = op->src[0];
     return device->pipeline_cell_mask != nullptr && op->type == GGML_TYPE_F16 && ggml_is_contiguous(op) && op->ne[0] % 2 == 0 && op->ne[1] <= 65535 && op->ne[0] <= 2*256*65535ll &&
-        op->ne[2] == 1 && op->ne[3] == 1 && first != nullptr && first->type == GGML_TYPE_I32 && ggml_is_contiguous(first) && ggml_nelements(first) == op->ne[0];
+        op->ne[2] == 1 && op->ne[3] == 1 && first != nullptr && first->type == GGML_TYPE_I32 && ggml_is_contiguous(first) && (ggml_nelements(first) == op->ne[0] || ggml_nelements(first) == 1);
 }
 
 static void ggml_vk_cell_mask(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
     const vk_op_cell_mask_push_constants pc = {
         ggml_vk_tensor_bda(ctx, dst->src[0]), ggml_vk_tensor_bda(ctx, dst), (uint32_t) dst->ne[0], dst->op_params[GGML_INTERNAL_OP_PARAMS],
     };
-    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_cell_mask, 1);
-    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_cell_mask, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { CEIL_DIV(pc.n_kv, 512), (uint32_t) dst->ne[1], 1 });
+    vk_pipeline & pipeline = ggml_nelements(dst->src[0]) == 1 ? ctx->device->pipeline_cell_mask_prefix : ctx->device->pipeline_cell_mask;
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { CEIL_DIV(pc.n_kv, 512), (uint32_t) dst->ne[1], 1 });
 }
 
 // ggml_internal_hc_read: src streams [3, n_embd*n_tokens], weights [3], norm [n_embd]

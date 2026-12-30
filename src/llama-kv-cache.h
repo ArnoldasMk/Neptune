@@ -172,6 +172,7 @@ public:
 
     uint32_t get_size()     const;
     uint32_t get_n_seq_max() const;
+    bool     is_prefix() const;
     uint32_t get_n_stream() const;
 
     bool get_has_shift() const;
@@ -454,6 +455,9 @@ public:
 
     uint32_t get_n_kv() const;
     uint32_t get_n_kv_rows() const;
+
+    // true if the cache has one sequence, whose cells are the first ones in the order of their positions: a token sees the cells up to its own
+    bool is_prefix() const;
 
     ggml_type type_k() const;
     ggml_type type_v() const;
