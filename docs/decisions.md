@@ -49,3 +49,45 @@ The commands and all runs are in `docs/results.md`.
 - **Quality reference.** GPU and CPU round differently, so texts differ from the baseline after some tokens. Against a run with
   32-bit GPU arithmetic, the KL divergence is 0.0068 for the baseline's CPU experts, 0.0065 for stock GPU experts and 0.0067 for
   `neptune-next`, all +/- 0.0002. None is worse than the others.
+
+# Second run: 128K context (30 December 2026)
+
+All numbers: context 131072, one slot, KV q8_0, 224 GB of RAM with channel A one module short. Branch `phase5-128k`.
+
+## Kept
+
+| Change | Effect | Switch |
+|---|---|---|
+| The CPU computes experts while the GPU runs the mixer and the shared expert | device idle for the CPU 12.3 -> 1.6 ms per token | `LLAMA_NEMOCHONK_EARLY_ROUTE=0` |
+| Skip empty expert slots (dropped yesterday, the gain was hidden by waiting) | expert products 7.2 -> 2.3 ms | `GGML_VK_DISABLE_SLOT_SKIP=1` |
+| Attention reads only the 2048 selected rows, for one token | 4.2 -> 1.5 ms at 120K | `LLAMA_TOP_K_ROWS=0` |
+| New kernels for scoring and selection | 274 -> 73 us and 268 -> 110 us per layer | `GGML_VK_DISABLE_INDEXER_FEW`, `LLAMA_TOP_K_SORT` |
+| The GPU waits for the CPU itself, at most 1 second | about 2 ms | `GGML_VK_HOST_CALL_EVENTS=1` or `0` |
+| Small inputs inside the command buffer instead of 14 uploads per token | about 2 ms | `GGML_VK_INLINE_INPUTS=0` |
+| GDP layer and residual streams as single operations | pure GPU time 28.9 -> 25.1 ms | `LLAMA_NEMOCHONK_FUSED=0` |
+| Compute buffer keeps its blocks, waits for freed VRAM | first prompt 118 -> 160 tok/s | `GGML_ALLOC_KEEP_CHUNKS`, `GGML_VK_DISABLE_WAIT_FOR_ROOM` |
+| Experts of a prompt stream on a second queue | 163 -> 221 tok/s | `LLAMA_MOE_CACHE_STREAM` |
+| Attention of a prompt in chunks, selected rows only, mask made on the GPU | 143 -> 205 tok/s at 120K, micro-batch 2048 possible | `LLAMA_NEMOCHONK_ATTN_CHUNK` |
+| Checkpoints within long messages, and thinning instead of dropping the oldest | an edit does not read everything again | `LLAMA_CHECKPOINT_EVERY` |
+
+## Dropped or off
+
+| Change | Result |
+|---|---|
+| Cache fills on the second queue after the token (`ASYNC_FILL`) | 23 instead of 27 tok/s: the copies slow down the running token. Removed |
+| 10, 14 or 16 threads | same as 12 |
+| Higher process priority | no effect |
+| Backend sampling (`-bs`) | no effect |
+| Driver events for the wait of the GPU | no time limit: a killed server could have reset the card. Replaced by a shader with a limit |
+
+## Bugs of llama.cpp found on the way
+
+- Vulkan compute buffer: a graph that is 2 MB larger frees and allocates about 900 MB again. The new block can land in system memory, and the
+  ubatch takes 10 to 17 s instead of 6 s.
+- With a full checkpoint list the oldest is dropped, so 32 short turns lose all checkpoints of the earlier context.
+
+## Corrections
+
+- "27 tok/s is a hardware limit" (yesterday) was wrong. Reading the weights takes 13.4 ms, the rest was overhead that could be removed.
+- Skipping empty expert slots was dropped yesterday as useless. It helps, but only since the GPU does not wait for the CPU any more.
+

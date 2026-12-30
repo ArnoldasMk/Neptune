@@ -82,3 +82,22 @@ similar hangs on the same card model, also with a ROCm program.
   They began 23 seconds after a boot that followed a restart into the BIOS setup (14:13), and none came after the boot at 15:23. This fits a BIOS setting that was
   tried and taken back. The log does not say which one.
 - `/dev/sda` (Samsung 870 EVO 2TB) had read errors on 25 December. It does not hold the model.
+
+## After the reboot of 29 December, 19:28
+
+- XMP is off in the BIOS. The RAM runs at 2400 MT/s, the same as before, so earlier results stay comparable. Still 7 of 8 modules, 224 GB.
+- Memory test without root (`bench/memtest.c`): 44 GiB on node 0 and 60 GiB on node 2, 4 rounds of 5 patterns, 0 errors.
+- The Vega is now `card2`, the GTX 960 is `card1`.
+- **`/dev/sda` (Samsung 870 EVO 2TB, `/mnt/SamsungSSD`) has unreadable sectors.** Thousands of error lines since the reboot, always the same places,
+  for example sector 102247408. It does not hold the model.
+
+## What the Vega can do (measured 30 December)
+
+- A shader reads VRAM with up to 330 GB/s from one large buffer, 130 to 190 GB/s in pieces of 8 to 32 MiB (`bench/vk_read_bw.cpp`).
+- All weights that a token needs on the GPU are 4.4 GB, so at least 13.4 ms per token. The large products already run at that speed.
+- A shader does not see what the CPU writes to normal shared memory while it runs. It does in memory with `DEVICE_COHERENT_AMD`, within 4 us
+  (`bench/vk_wait`).
+- After a large buffer is freed, the driver needs up to 50 ms to release the memory. A new buffer that does not fit until then goes to system
+  memory and stays there. This was the reason for the slow first prompts.
+- During generation the core runs at about 1,050 to 1,250 of 1,590 MHz, because the load comes in short pieces.
+

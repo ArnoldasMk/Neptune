@@ -41,13 +41,14 @@ def run(name, args):
         ask = lambda toks, k, **kw: req("/completion", dict(prompt=toks, n_predict=k, temperature=0, seed=1, cache_prompt=True, **kw))
         t0 = time.time(); r = ask(base, 1); print(f"{name}: read {len(base)} tokens in {time.time()-t0:.0f} s, {r['timings']['prompt_per_second']:.0f} tok/s", flush=True)
         res = dict(name=name, n=len(base), facts=[], probs=[])
-        for i in range(steps):
-            q = ask(base + cont[:i], 1, n_probs=200)["completion_probabilities"][0]["top_logprobs"]; res["probs"].append({str(x["id"]): x["logprob"] for x in q})
         for a, c, d in zip(ANIMALS, codes, DEPTHS):
             f = ask(base + tok(f"\n\nQuestion: What is the access code of the {a} depot?\nAnswer: The access code of the {a} depot is"), 8)["content"]
             b = ask(base + tok(f"\n\nQuestion: Which depot has the access code {c}?\nAnswer: The access code {c} belongs to the"), 6)["content"]
             ok = f.strip().startswith(c), b.strip().lower().startswith(a.lower()); res["facts"].append([d, a, c, f, b, *ok])
             print(f"  depth {100*d:3.0f}%  {a:8s} {c}: {'OK  ' if ok[0] else 'MISS'} {f.strip()[:12]!r:16s} reverse {'OK  ' if ok[1] else 'MISS'} {b.strip()[:16]!r}", flush=True)
+        # last, because each request leaves a context checkpoint
+        for i in range(steps):
+            q = ask(base + cont[:i], 1, n_probs=200)["completion_probabilities"][0]["top_logprobs"]; res["probs"].append({str(x["id"]): x["logprob"] for x in q})
         json.dump(res, open(OUT(name), "w")); print(f"  facts {sum(x[5] for x in res['facts'])}/12, reverse {sum(x[6] for x in res['facts'])}/12")
     finally:
         s.send_signal(signal.SIGINT)
