@@ -1243,6 +1243,96 @@ struct llama_moe_cache::impl {
 
     bool warmup_done = false; // set once, so re-reserves do not refill the cache
 
+    // LLAMA_MOE_CACHE_STREAM=N: ubatches of at least N tokens copy all experts of a layer to the banks of the cache on a second queue of the
+    // device, while the graph computes (see ggml_internal_stream_acquire). The cache is filled again after them.
+    // It needs banks with room for all experts of a layer.
+    uint32_t stream_min    = 0;
+    int32_t  stream_ig     = -1; // group whose banks are used
+    bool     stream_dirty  = false; // the banks do not hold the experts of the cache
+    mutable const ggml_tensor * stream_dep = nullptr; // input of the experts that are being built
+
+    // tells before each compute that the banks are overwritten
+    struct stream_input : public llm_graph_input_i {
+        stream_input(impl * cache) : cache(cache) {}
+        void set_input(const llama_ubatch * ubatch) override {
+            GGML_UNUSED(ubatch);
+            if (!cache->stream_dirty) {
+                // the use statistics are on the device
+                cache->download(cache->groups[cache->stream_ig]);
+            }
+            cache->stream_dirty = true;
+        }
+        bool can_reuse(const llm_graph_params & params) override {
+            GGML_UNUSED(params);
+            return true;
+        }
+        impl * cache;
+    };
+
+    void init_stream() {
+        const char * env = getenv("LLAMA_MOE_CACHE_STREAM");
+        stream_min = env ? (uint32_t) std::max(0, atoi(env)) : 0;
+        if (stream_min == 0) {
+            return;
+        }
+        for (size_t ig = 0; ig < groups.size(); ++ig) {
+            const group & g = groups[ig];
+            if (g.host && g.n_slots > 0 && g.banks.size() == 2 && g.banks[0]->ne[2] >= g.ref[0]->ne[2] && g.scale_rows[0][0] + g.scale_rows[0][1] + g.scale_rows[1][0] + g.scale_rows[1][1] == 0) {
+                stream_ig = (int32_t) ig;
+            }
+        }
+        if (stream_ig < 0) {
+            LLAMA_LOG_WARN("%s: large ubatches do not stream the experts: the cache has no room for all experts of a layer\n", __func__);
+            stream_min = 0;
+            return;
+        }
+        LLAMA_LOG_INFO("%s: ubatches of at least %u tokens stream the experts through the cache\n", __func__, stream_min);
+    }
+
+    // w: host experts, ip: their bank. The bank holds them from this node on
+    ggml_tensor * build_stream_acquire(ggml_context * ctx, const ggml_tensor * w, int ip, ggml_tensor * dep) const {
+        ggml_tensor * res = ggml_custom_inplace(ctx, groups[stream_ig].banks[ip], &dep, 1, nullptr, 1, const_cast<char *>("ggml_internal_stream_acquire"));
+        const int64_t params[2] = { (intptr_t) w->data, (int64_t) ggml_nbytes(w) };
+        memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS], params, sizeof(params));
+        return res;
+    }
+
+    bool can_stream(const llm_graph_context & g, const llama_moe_cache_layer & layer) const {
+        if (stream_min == 0 || g.ubatch.n_tokens < stream_min || layer.il < 0 || layer.il >= (int32_t) layers.size() || layers[layer.il].ig < 0 ||
+                layer.gate_exps != nullptr || layer.gate_up_exps != nullptr || layer.biases || !g.loras->empty() || g.cparams.cb_eval != nullptr) {
+            return false;
+        }
+        const group & sg = groups[stream_ig];
+        const ggml_tensor * ws[2] = { layer.up_exps, layer.down_exps };
+        for (int ip = 0; ip < 2; ++ip) {
+            if (ws[ip]->type != sg.banks[ip]->type || ws[ip]->nb[2] != sg.banks[ip]->nb[2] || ws[ip]->ne[2] > sg.banks[ip]->ne[2] || ws[ip]->ne[0] != sg.banks[ip]->ne[0] ||
+                    ws[ip]->buffer == nullptr || !ggml_backend_buffer_is_host(ws[ip]->buffer)) {
+                return false;
+            }
+            if (ws[ip]->data != nullptr && !ggml_backend_supports_op(devices[sg.id].backend, build_stream_acquire(g.ctx0, ws[ip], ip, sg.banks[ip]))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // before a graph that uses the cache of group ig
+    void stream_restore(int32_t ig) {
+        if (!stream_dirty || ig != stream_ig) {
+            return;
+        }
+        group & g = groups[ig];
+        ggml_backend_synchronize(devices[g.id].backend);
+        for (ggml_tensor * bank : g.banks) {
+            // the slots that must read zero
+            const size_t offs = (size_t) g.n_slots*bank->nb[2];
+            ggml_backend_tensor_memset(bank, 0, offs, ggml_nbytes(bank) - offs);
+        }
+        reset_group(g);
+        g.dev.host_newer = true;
+        stream_dirty     = false;
+    }
+
     static uint32_t borrow_env() {
         const char * env = getenv("LLAMA_MOE_CACHE_BORROW");
         return env ? (uint32_t) std::max(0, atoi(env)) : 0;
@@ -1687,6 +1777,7 @@ struct llama_moe_cache::impl {
             }
             init_dev((int32_t) ig, no_alloc);
         }
+        init_stream();
 
         // as weights, the ops that read the banks run on the device and the slot maps are copied with the copy callback
         for (device & d : devices) {
@@ -2660,6 +2751,7 @@ struct llama_moe_cache::impl {
 
         void set_input(const llama_ubatch * ubatch) override {
             GGML_UNUSED(ubatch);
+            cache->stream_restore(ig);
             if (in_graph) {
                 cache->upload(cache->groups[ig]);
             } else {
@@ -3440,6 +3532,24 @@ std::vector<ggml_tensor *> llama_moe_cache::get_experts_all(const ggml_tensor * 
     return res;
 }
 
+bool llama_moe_cache::streaming() const {
+    return pimpl->stream_dep != nullptr;
+}
+
+ggml_tensor * llama_moe_cache::build_stream_mul_mat_id(const llm_graph_context & g, const ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids, int32_t il) const {
+    const auto * b = pimpl->find_binding(w, il);
+    GGML_ASSERT(b != nullptr);
+    ggml_backend_t backend = pimpl->devices[pimpl->groups[pimpl->stream_ig].id].backend;
+    ggml_tensor * experts = pimpl->build_stream_acquire(g.ctx0, w, b->ip, cur);
+    ggml_backend_sched_set_tensor_backend(g.sched, experts, backend);
+    ggml_tensor * res = ggml_mul_mat_id(g.ctx0, experts, cur, ids);
+    g.set_prec_mm_id(res, w);
+    ggml_backend_sched_set_tensor_backend(g.sched, res, backend);
+    res = ggml_custom_inplace(g.ctx0, res, nullptr, 0, nullptr, 1, const_cast<char *>("ggml_internal_stream_release"));
+    ggml_backend_sched_set_tensor_backend(g.sched, res, backend);
+    return res;
+}
+
 void llama_moe_cache::set_matmul_backend(const llm_graph_context & g, ggml_tensor * mm, const ggml_tensor * w, int32_t il) const {
     const auto * b = pimpl->find_binding(w, il);
     if (b == nullptr || !pimpl->is_borrowed(pimpl->layers[b->il].ig)) {
@@ -3465,6 +3575,15 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
         }
         return {};
     };
+
+    if (pimpl->can_stream(g, layer)) {
+        g.res->add_input(std::make_unique<impl::stream_input>(pimpl.get()));
+        llama_moe_cache_lookup res;
+        res.il     = il;
+        res.slots  = selected_experts;
+        res.stream = true;
+        return res;
+    }
 
     // the side that looks up the layers of the group in this graph, each graph that reads its experts sets it
     const int32_t ig = il >= 0 && il < (int32_t) pimpl->layers.size() ? pimpl->layers[il].ig : -1;
@@ -3610,6 +3729,13 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
 ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const llama_moe_cache_lookup & lookup,
         ggml_tensor * cur, ggml_tensor * selected_experts, llama_moe_cache_build_experts_t build, void * user_data) const {
     GGML_ASSERT(lookup.slots != nullptr);
+
+    if (lookup.stream) {
+        pimpl->stream_dep = cur;
+        ggml_tensor * res = build(cur, selected_experts, lookup.slots, true, user_data);
+        pimpl->stream_dep = nullptr;
+        return res;
+    }
 
     // the misses that a lookup within the graph leaves to the host: the call comes before the experts of the device,
     // so that the host computes its experts while the device computes the others

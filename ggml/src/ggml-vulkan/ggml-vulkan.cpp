@@ -17339,6 +17339,7 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
     ctx->gc.events.clear();
 
     ggml_vk_host_call_free(ctx);
+    ggml_vk_stream_free(ctx);
 
     ctx->device->device.destroyFence(ctx->fence);
     ctx->device->device.destroyFence(ctx->almost_ready_fence);
@@ -19090,6 +19091,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
     bool first_node_in_batch = true; // true if next node will be first node in a batch
     int submit_node_idx = 0; // index to first node in a batch
 
+    const bool has_stream = ggml_vk_stream_begin(ctx, cgraph);
+
     ggml_vk_submit_transfer_ctx(ctx);
 
     vk_context compute_ctx;
@@ -19223,7 +19226,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
             // and before the first node that takes the result of a host call: the nodes before it do not wait for the function
             const bool host_gate = ctx->host_call_pending &&
                 (ggml_vk_internal_op_reads_host_call(cgraph->nodes[i]) || ggml_vk_internal_op_is_host_call(cgraph->nodes[i]));
-            if (submitted_nodes > 0 && ((host_gate && !ggml_vk_host_call_device_waits(ctx)) || (flops_per_submit != 0 && batch_flops + node_flops >= flops_per_submit))) {
+            const bool stream_acquire = has_stream && ggml_vk_internal_op_is_stream_acquire(cgraph->nodes[i]);
+            if (submitted_nodes > 0 && ((host_gate && !ggml_vk_host_call_device_waits(ctx)) || stream_acquire || (flops_per_submit != 0 && batch_flops + node_flops >= flops_per_submit))) {
                 vk_context flush_ctx = ggml_vk_get_compute_ctx(ctx);
                 ggml_vk_ctx_end(flush_ctx);
                 flush_ctx->exit_tensor_idx = -1;
@@ -19542,6 +19546,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                       (i + ctx->num_additional_fused_ops >= last_node) ||
                       (almost_ready && !ctx->almost_ready_fence_pending) ||
                       (submit_count == 0 && submitted_nodes >= 16) ||
+                      (has_stream && ggml_vk_internal_op_is_stream_release(cgraph->nodes[i])) ||
                       (host_call && !ggml_vk_host_call_in_submission(ctx));
 
         bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);

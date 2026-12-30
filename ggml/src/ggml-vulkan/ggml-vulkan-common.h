@@ -256,6 +256,12 @@ bool ggml_vk_op_internal(ggml_backend_vk_context * ctx, vk_context & subctx, ggm
 std::vector<const ggml_tensor *> ggml_vk_internal_op_writes(const ggml_tensor * node);
 bool ggml_vk_internal_op_is_cache_fill(const ggml_tensor * node);
 bool ggml_vk_internal_op_is_host_call(const ggml_tensor * node);
+// ggml_internal_stream_acquire and ggml_internal_stream_release, see vk_stream
+bool ggml_vk_internal_op_is_stream_acquire(const ggml_tensor * node);
+bool ggml_vk_internal_op_is_stream_release(const ggml_tensor * node);
+// submits the copies of all ggml_internal_stream_acquire of the graph to the second queue. true if there are any
+bool ggml_vk_stream_begin(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph);
+void ggml_vk_stream_free(ggml_backend_vk_context * ctx);
 // true if the node takes the result of a ggml_internal_host_call
 bool ggml_vk_internal_op_reads_host_call(const ggml_tensor * node);
 // after the commands of a ggml_internal_host_call were submitted: have its function called when they are done

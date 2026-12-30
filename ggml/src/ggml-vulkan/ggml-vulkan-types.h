@@ -1603,6 +1603,7 @@ struct ggml_backend_vk_context {
     // while this thread records and submits the commands that follow. The commands from the first node that takes
     // the result of the call on are submitted when the function has returned
     struct vk_host_caller * host_caller = nullptr;
+    struct vk_stream * stream = nullptr; // see ggml_internal_stream_acquire
     bool host_call_pending  = false; // a call was posted and is not joined yet
     bool host_call_gated    = false; // the commands recorded since the last submit follow the result of a call
     int64_t host_call_gate  = 0;     // number of calls that must be served before these commands are submitted

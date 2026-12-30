@@ -634,6 +634,146 @@ static void ggml_vk_hc_write(ggml_backend_vk_context * ctx, vk_context & subctx,
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_hc_write, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { std::min(n_wg, 65535u), CEIL_DIV(n_wg, 65535u), 1 });
 }
 
+// ggml_internal_stream_acquire: the tensor holds a tensor of host memory from here on, in place. The copy runs on a second queue while
+// the graph computes. ggml_internal_stream_release: the nodes before this one are the last that read it, the next copy to the same
+// place can start. The acquires and the releases of a graph alternate.
+//
+// All copies of a graph are submitted before its nodes. Two timeline semaphores order them: copy k waits until the graph has released
+// the tensor that was in its place before, and the nodes after acquire k wait for copy k.
+struct vk_stream {
+    vk::Semaphore copied;   // number of finished copies
+    vk::Semaphore released; // number of releases
+    uint64_t      n = 0;    // copies of all graphs so far
+    uint64_t      i_acquire = 0;
+    uint64_t      i_release = 0;
+
+    vk::CommandPool pool;
+    struct buffer { vk::CommandBuffer buf; uint64_t value; };
+    std::vector<buffer> buffers; // free when `copied` reaches the value
+};
+
+static bool ggml_vk_stream_acquire_supported(const vk_device & device, const ggml_tensor * op) {
+    if (device->single_queue || !device->transfer_queue || device->transfer_queue->handle == device->compute_queue->handle || op->view_src == nullptr) {
+        return false;
+    }
+    int64_t size;
+    memcpy(&size, &op->op_params[GGML_INTERNAL_OP_PARAMS + 2], sizeof(size));
+    vk_buffer buf    = nullptr;
+    size_t    offset = 0;
+    ggml_vk_host_get(device, ggml_vk_internal_address(op, 0), buf, offset);
+    // a graph that is only measured has no host memory
+    return (buf != nullptr || ggml_vk_internal_address(op, 0) == nullptr) && size > 0 && size % 4 == 0 && size <= (int64_t) ggml_nbytes(op);
+}
+
+static bool ggml_vk_stream_release_supported(const vk_device & device, const ggml_tensor * op) {
+    return !device->single_queue && op->view_src != nullptr;
+}
+
+bool ggml_vk_stream_begin(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph) {
+    struct copy { const ggml_tensor * node; vk_buffer dst; uint64_t dst_offset; int prev; };
+    std::vector<copy> copies;
+    for (int i = 0; i < cgraph->n_nodes; ++i) {
+        const ggml_tensor * node = cgraph->nodes[i];
+        if (!ggml_vk_internal_op_is_stream_acquire(node)) {
+            continue;
+        }
+        const vk_subbuffer dst = ggml_vk_tensor_subbuffer(ctx, node, true);
+        copy c = { node, dst.buffer, vk_tensor_offset(node) + node->view_offs, -1 };
+        for (size_t j = 0; j < copies.size(); ++j) {
+            if (copies[j].dst == c.dst && copies[j].dst_offset == c.dst_offset) {
+                c.prev = j;
+            }
+        }
+        copies.push_back(c);
+    }
+    if (copies.empty()) {
+        return false;
+    }
+
+    vk::Device dev = ctx->device->device;
+    if (ctx->stream == nullptr) {
+        ctx->stream = new vk_stream;
+        vk::SemaphoreTypeCreateInfo type_info { vk::SemaphoreType::eTimeline, 0 };
+        vk::SemaphoreCreateInfo info {};
+        info.setPNext(&type_info);
+        ctx->stream->copied   = dev.createSemaphore(info);
+        ctx->stream->released = dev.createSemaphore(info);
+        ctx->stream->pool     = dev.createCommandPool({ vk::CommandPoolCreateFlagBits::eResetCommandBuffer, ctx->device->transfer_queue->queue_family_index });
+    }
+    vk_stream & st = *ctx->stream;
+    st.i_acquire = st.n;
+    st.i_release = st.n;
+
+    // the place of the first copies can be in use by a graph without copies
+    ggml_vk_synchronize(ctx);
+
+    const uint64_t n_done = dev.getSemaphoreCounterValue(st.copied);
+    for (size_t k = 0; k < copies.size(); ++k) {
+        const copy & c = copies[k];
+        int64_t size;
+        memcpy(&size, &c.node->op_params[GGML_INTERNAL_OP_PARAMS + 2], sizeof(size));
+        vk_buffer src    = nullptr;
+        size_t    offset = 0;
+        ggml_vk_host_get(ctx->device, ggml_vk_internal_address(c.node, 0), src, offset);
+        GGML_ASSERT(src != nullptr);
+
+        const uint64_t value = st.n + k + 1;
+        auto it = std::find_if(st.buffers.begin(), st.buffers.end(), [&](const vk_stream::buffer & b) { return b.value <= n_done; });
+        if (it == st.buffers.end()) {
+            st.buffers.push_back({ dev.allocateCommandBuffers({ st.pool, vk::CommandBufferLevel::ePrimary, 1 })[0], 0 });
+            it = st.buffers.end() - 1;
+        }
+        it->value = value;
+        it->buf.begin(vk::CommandBufferBeginInfo { vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+        it->buf.copyBuffer(src->buffer, c.dst->buffer, vk::BufferCopy { offset, c.dst_offset, (vk::DeviceSize) size });
+        it->buf.end();
+
+        const uint64_t wait_value = c.prev >= 0 ? st.n + c.prev + 1 : st.n;
+        vk::TimelineSemaphoreSubmitInfo tl_info { 1, &wait_value, 1, &value };
+        const vk::PipelineStageFlags stage = vk::PipelineStageFlagBits::eTransfer;
+        vk::SubmitInfo info { 1, &st.released, &stage, 1, &it->buf, 1, &st.copied };
+        info.setPNext(&tl_info);
+        ctx->device->transfer_queue->handle->submit({ info }, {});
+    }
+    st.n += copies.size();
+    return true;
+}
+
+static void ggml_vk_stream_acquire(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    GGML_UNUSED(dst);
+    // ggml_backend_vk_graph_compute has started a new submission for this node
+    subctx->s->wait_semaphores.push_back({ ctx->stream->copied, ++ctx->stream->i_acquire });
+    if (ctx->active_capture_graph) {
+        ctx->active_capture_graph->disabled = true;
+    }
+}
+
+static void ggml_vk_stream_release(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    GGML_UNUSED(dst);
+    // the submission ends with this node
+    subctx->s->signal_semaphores.push_back({ ctx->stream->released, ++ctx->stream->i_release });
+}
+
+void ggml_vk_stream_free(ggml_backend_vk_context * ctx) {
+    if (ctx->stream == nullptr) {
+        return;
+    }
+    vk::Device dev = ctx->device->device;
+    dev.destroyCommandPool(ctx->stream->pool);
+    dev.destroySemaphore(ctx->stream->copied);
+    dev.destroySemaphore(ctx->stream->released);
+    delete ctx->stream;
+    ctx->stream = nullptr;
+}
+
+bool ggml_vk_internal_op_is_stream_acquire(const ggml_tensor * node) {
+    return ggml_vk_internal_op_is(node, "ggml_internal_stream_acquire");
+}
+
+bool ggml_vk_internal_op_is_stream_release(const ggml_tensor * node) {
+    return ggml_vk_internal_op_is(node, "ggml_internal_stream_release");
+}
+
 bool ggml_vk_internal_op_is_host_call(const ggml_tensor * node) {
     return ggml_vk_internal_op_is(node, "ggml_internal_host_call");
 }
@@ -683,6 +823,8 @@ static const ggml_vk_internal_op ggml_vk_internal_ops[] = {
     { "ggml_internal_gdp_step",     ggml_vk_gdp_step_supported,     ggml_vk_gdp_step     },
     { "ggml_internal_hc_read",      ggml_vk_hc_read_supported,      ggml_vk_hc_read      },
     { "ggml_internal_hc_write",     ggml_vk_hc_write_supported,     ggml_vk_hc_write     },
+    { "ggml_internal_stream_acquire", ggml_vk_stream_acquire_supported, ggml_vk_stream_acquire },
+    { "ggml_internal_stream_release", ggml_vk_stream_release_supported, ggml_vk_stream_release },
     { "ggml_internal_host_call",    ggml_vk_host_call_supported,    ggml_vk_host_call    },
     { "ggml_internal_host_add",     ggml_vk_host_add_supported,     ggml_vk_host_add     },
 };
