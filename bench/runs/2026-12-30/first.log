@@ -1,0 +1,37 @@
+### 2026-12-30 18:00:44 python3 bench/first.py
+times of the first tokens: 1798646475.369 1798646476.643 1798646476.683 1798646476.719
+first: 24.5 tok/s, page faults 69502 minor 14 major, slowest: token 2 1274 ms, token 62 45 ms, token 75 40 ms
+  token   1-  4: median   37.9 ms  max 1273.6   core   126 MHz  memory  795 MHz    32 W  junction 57 C
+  token   5-  8: median   35.5 ms  max   37.1   core   557 MHz  memory  800 MHz   139 W  junction 64 C
+  token   9- 16: median   35.5 ms  max   38.2   core   911 MHz  memory  800 MHz   158 W  junction 68 C
+  token  17- 32: median   34.7 ms  max   37.8   core  1253 MHz  memory  800 MHz   163 W  junction 71 C
+  token  33- 64: median   34.3 ms  max   44.9   core  1441 MHz  memory  800 MHz   162 W  junction 73 C
+  token  65- 96: median   34.1 ms  max   40.4   core  1492 MHz  memory  800 MHz   164 W  junction 73 C
+  token  97-128: median   34.2 ms  max   36.4   core  1487 MHz  memory  800 MHz   164 W  junction 75 C
+  token 129-160: median   33.6 ms  max   35.9   core  1475 MHz  memory  800 MHz   164 W  junction 76 C
+  token 161-191: median   34.3 ms  max   36.7   core  1467 MHz  memory  800 MHz   164 W  junction 76 C
+other: 29.6 tok/s, page faults 30393 minor 19 major, slowest: token 2 49 ms, token 55 45 ms, token 3 44 ms
+  token   1-  4: median   40.3 ms  max   49.1   core   796 MHz  memory  800 MHz   124 W  junction 69 C
+  token   5-  8: median   34.0 ms  max   34.5   core   994 MHz  memory  800 MHz   159 W  junction 72 C
+  token   9- 16: median   35.4 ms  max   37.1   core  1171 MHz  memory  800 MHz   163 W  junction 74 C
+  token  17- 32: median   33.7 ms  max   35.0   core  1360 MHz  memory  800 MHz   163 W  junction 75 C
+  token  33- 64: median   33.7 ms  max   45.2   core  1431 MHz  memory  800 MHz   162 W  junction 77 C
+  token  65- 96: median   34.0 ms  max   36.2   core  1451 MHz  memory  800 MHz   164 W  junction 77 C
+  token  97-128: median   33.3 ms  max   36.1   core  1450 MHz  memory  800 MHz   164 W  junction 78 C
+  token 129-160: median   33.7 ms  max   35.7   core  1464 MHz  memory  800 MHz   164 W  junction 78 C
+  token 161-191: median   33.5 ms  max   36.3   core  1454 MHz  memory  800 MHz   164 W  junction 79 C
+first again: 29.5 tok/s, page faults 16496 minor 14 major, slowest: token 2 50 ms, token 62 46 ms, token 3 38 ms
+  token   1-  4: median   37.3 ms  max   50.4   core  1134 MHz  memory  800 MHz   117 W  junction 73 C
+  token   5-  8: median   34.6 ms  max   35.8   core  1244 MHz  memory  800 MHz   153 W  junction 75 C
+  token   9- 16: median   34.7 ms  max   37.1   core  1350 MHz  memory  800 MHz   163 W  junction 76 C
+  token  17- 32: median   34.2 ms  max   36.3   core  1443 MHz  memory  800 MHz   162 W  junction 79 C
+  token  33- 64: median   33.7 ms  max   45.9   core  1451 MHz  memory  800 MHz   163 W  junction 79 C
+  token  65- 96: median   33.8 ms  max   35.7   core  1457 MHz  memory  800 MHz   164 W  junction 79 C
+  token  97-128: median   33.6 ms  max   36.5   core  1452 MHz  memory  800 MHz   164 W  junction 80 C
+  token 129-160: median   33.7 ms  max   36.6   core  1447 MHz  memory  800 MHz   164 W  junction 80 C
+  token 161-191: median   33.7 ms  max   35.3   core  1467 MHz  memory  800 MHz   164 W  junction 81 C
+prompt of 8000 tokens: 254.3 tok/s, 164 W, junction 89 C
+  core MHz: 1000: 0%  1100: 1%  1200: 2%  1300: 14%  1400: 72%  1500: 12%
+  memory MHz: 200: 54%  800: 46%
+  power while memory is slow / fast: 165 W 164 W  core: 1391 MHz 1395 MHz
+### exit 0 2026-12-30 18:02:17

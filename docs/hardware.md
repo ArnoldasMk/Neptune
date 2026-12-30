@@ -99,5 +99,6 @@ similar hangs on the same card model, also with a ROCm program.
   (`bench/vk_wait`).
 - After a large buffer is freed, the driver needs up to 50 ms to release the memory. A new buffer that does not fit until then goes to system
   memory and stays there. This was the reason for the slow first prompts.
-- During generation the core runs at about 1,050 to 1,250 of 1,590 MHz, because the load comes in short pieces.
+- During generation the core climbs to 1,500 to 1,560 of 1,590 MHz within about 30 tokens. The card is then at its power limit of 165 W.
+- While it reads a prompt it is at the power limit too, and the memory clock is at 167 MHz for 55% of the time (`docs/ideas-neon.md`).
 

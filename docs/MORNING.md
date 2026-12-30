@@ -11,7 +11,8 @@ the first night is `MORNING-2026-12-29.md`.
 | Prompt | 28 tok/s | 112 tok/s | **253 tok/s** | 4.0x | 2.3x |
 | Generation | 5.7 to 9.6 tok/s | 9.4 tok/s | **about 28 tok/s** (26 to 29 depending on the text, 20 in the first answer after a start) | about none | 3.0x |
 
-- Five alternating runs of the last two, two runs of the first. The first answer is slower because the expert cache is still cold.
+- Five alternating runs of the last two, two runs of the first. The first answer after a start is slower because llama.cpp compiles
+  shaders at its second token, one stall of 1.3 s (`docs/ideas-neon.md`).
 - **An earlier version of this report said 28.6 tok/s. That was one text**, the one of the comparison with stock, and it
   gave 28.0 in the afternoon. All warm runs of the day are between 26.2 and 29.0.
 - **The target of 30 tok/s is missed by about 7% on normal text.** N-gram drafts lift a repeated code edit at 120K from 27.7 to 41.2 tok/s (31.5 the

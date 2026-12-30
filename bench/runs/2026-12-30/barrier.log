@@ -1,0 +1,11 @@
+### 2026-12-30 18:03:11 bench/raw/vk_barrier
+AMD Radeon RX Vega (RADV VEGA10), queue family 1 with 4 queues
+  groups  loops |   with barrier   1 barrier per 16   difference
+       1      1 |        2.43 us            0.30 us      2.12 us
+      16      1 |        2.34 us            0.32 us      2.03 us
+      64      1 |        2.42 us            0.44 us      1.97 us
+     224      1 |        2.56 us            0.90 us      1.67 us
+    1024      1 |        4.94 us            3.12 us      1.81 us
+    1024    200 |       20.01 us           16.80 us      3.21 us
+    4096    200 |       70.75 us           65.02 us      5.73 us
+### exit 0 2026-12-30 18:03:14
