@@ -77,6 +77,8 @@ All numbers: context 131072, one slot, KV q8_0, 224 GB of RAM with channel A one
 | Cache fills on the second queue after the token (`ASYNC_FILL`) | 23 instead of 27 tok/s: the copies slow down the running token. Removed |
 | 10, 14 or 16 threads | same as 12 |
 | Higher process priority | no effect |
+| Refill of the expert cache right after a prompt | 28.5 tok/s with and without. Removed |
+| PolyStrata instead of llama.cpp | 70 tok/s prompts and 21.8 generation at 120K, against 253 and 28.6. The user dropped it |
 | Backend sampling (`-bs`) | no effect |
 | Driver events for the wait of the GPU | no time limit: a killed server could have reset the card. Replaced by a shader with a limit |
 

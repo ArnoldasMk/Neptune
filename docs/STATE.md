@@ -10,15 +10,13 @@ Work is on branch `phase5-128k` (worktree `wt/c128`), scripts and docs on branch
   residual ops, faster sparse attention
 - Prompts: compute buffer is no longer reallocated (that was the slow first prompt), experts streamed on a second queue, attention in chunks
 - Context reuse: append, edit, restart work (`bench/reuse.py`). `LLAMA_CHECKPOINT_EVERY` for edits within a long message
-- MTP works (head in `models-local/mtp-*.gguf`), but was slower than no draft so far
+- MTP works (head in `models-local/mtp-*.gguf`), but is slower than no draft. N-gram drafts are in `serve.sh`
+- Stock against this branch, quality at 128K, refill of the cache after a prompt (no gain)
 
 ## Open
 
-- MTP again with `LLAMA_MTP_DEFER` and the new balance, n-gram drafts on code edits
-- Quality at 128K: `bench/needle.sh q8 wt/c128`, `KV=f16 bench/needle.sh f16 wt/c128`, `bench/needle.py compare f16 q8`
-- Stock llama.cpp with its best settings against this branch, 5 alternating runs
-- PolyStrata: the gfx900 port of the user has an older base without NemoChonk
-- Slow 32 GB range of node 0
+- Nothing is running. `docs/MORNING.md` has the results and the decisions the user has to make (merge, 30 tok/s, n-gram drafts)
+- PolyStrata is dropped by the user, do not test it again
 
 ## Traps
 
