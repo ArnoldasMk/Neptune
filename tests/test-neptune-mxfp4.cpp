@@ -215,7 +215,7 @@ int main() {
             }
         }
     }
-    for (int n_tokens : { 1, 2, 3, 4 }) {
+    for (int n_tokens : { 1, 2, 3, 4, 8 }) {
         for (int n_threads : { 1, 2, 5, 16 }) {
             for (int n_used : { 1, 4, 10 }) {
                 n_fail += !run_moe(n_used, n_tokens, n_threads, 1, 1.0, ++n);

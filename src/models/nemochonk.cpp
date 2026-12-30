@@ -453,7 +453,7 @@ void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * i
     const auto * mctx_attn = inp->mctx->get_attn();
     // a graph without a memory state (reserve) gets the general form
     const bool prefix = attn_chunk > 0 && ubatch.n_seqs_unq == 1 && !ubatch.is_pos_2d() && cparams.causal_attn && !hparams.use_alibi && mctx_attn->is_prefix();
-    if (attn_chunk <= 0 || (n_tokens <= attn_chunk && (!prefix || n_tokens > 4)) || !cparams.flash_attn || !loras->empty() || inp->get_attn()->self_attn_mask.rows != nullptr ||
+    if (attn_chunk <= 0 || (n_tokens <= attn_chunk && (!prefix || n_tokens > 8)) || !cparams.flash_attn || !loras->empty() || inp->get_attn()->self_attn_mask.rows != nullptr ||
             inp->get_attn()->self_attn_mask.raw->type != GGML_TYPE_F16 || inp->mctx->get_attn()->get_n_kv() <= 4*hparams.indexer_top_k) {
         return;
     }
@@ -551,7 +551,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
             auto * scores = ggml_lightning_indexer(ctx0, rows_of(idx.first, 2), keys, rows_of(idx.second, 1), cell_order ? build_cell_mask(i, n) : rows_of(mask_dev, 1));
             cb(scores, "indexer_score", il);
             auto * top_k = ggml_top_k(ctx0, scores, hparams.indexer_top_k);
-            if (n <= 4) {
+            if (n <= 8) {
                 ggml_top_k_set_ordered(top_k);
             }
             cb(top_k, "indexer_top_k", il);

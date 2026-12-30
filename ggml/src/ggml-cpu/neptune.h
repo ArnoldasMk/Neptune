@@ -28,8 +28,8 @@ void ggml_neptune_mxfp4_mul_mat_id(int ith, int nth, struct ggml_tensor * dst, c
 // The weights are split by rows over the NUMA nodes, each node has its rows of all experts in one piece. The threads are divided over
 // the nodes and take pieces of their own node first, then help the others. Nothing waits for a thread that has no piece.
 #define GGML_NEPTUNE_MAX_NODES 4
-#define GGML_NEPTUNE_MAX_USED  64 // experts of all tokens
-#define GGML_NEPTUNE_MAX_TOKENS 4
+#define GGML_NEPTUNE_MAX_USED  80 // experts of all tokens
+#define GGML_NEPTUNE_MAX_TOKENS 8
 
 struct ggml_neptune_moe_layer {
     int n_in;    // columns of up and rows of down

@@ -97,7 +97,8 @@ llama_tokens common_ngram_simple_draft(
             n_draft_max,
             cur_len - (match_pos + n_draft_min)
             );
-    if (copy_max < n_draft_min) {
+    // a draft can be shorter than the pattern: a long pattern gives few wrong drafts, a short draft keeps the batch small
+    if (copy_max < std::min(n_draft_min, n_draft_max)) {
         return draft_tokens;
     }
     LOG_DBG("%s: #tokens = %zu: found matching pattern at pos %zu, length %zu, draft length %zu\n",
