@@ -10,13 +10,13 @@ Clocks of the card are read every 50 ms. The first line of each depth also shows
 """
 import argparse, csv, datetime, hashlib, json, os, shlex, signal, statistics, subprocess, sys, threading, time, urllib.error
 import glob
-from bench import ROOT, RAM, http, vram, cool_down, wait_quiet, paused, busy_ticks, proc_ticks, HZ, junction
+from bench import CARD, ROOT, RAM, http, vram, cool_down, wait_quiet, paused, busy_ticks, proc_ticks, HZ, junction
 
 CSV = os.path.join(ROOT, "bench", "results-deep.csv")
 SLOTS = os.path.join(ROOT, "models-local", "slots")
 FIELDS = ["time", "tag", "depth", "test", "run", "new_n", "cached_n", "prompt_tps", "gen_n", "gen_tps", "gen_ms_per_tok", "draft_n", "draft_ok",
           "sclk_mhz", "mclk_mhz", "busy_pct", "watts", "junction_max", "other_cores", "vram_mib", "text_sha", "commit", "env", "cmd", "ram", "paused_s"]
-HW = glob.glob("/sys/class/drm/card1/device/hwmon/hwmon*")[0]
+HW = glob.glob(CARD + "/hwmon/hwmon*")[0]
 rd = lambda f: int(open(f).read())
 PW = HW + ("/power1_average" if os.path.exists(HW + "/power1_average") else "/power1_input")
 
@@ -44,7 +44,7 @@ def main():
     ap.add_argument("--tag", required=True); ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--depths", default="4096,32768,65536,120000"); ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--tests", default="gen,prompt"); ap.add_argument("--gen", type=int, default=128); ap.add_argument("--new", type=int, default=2048)
-    ap.add_argument("--save"); ap.add_argument("--load"); ap.add_argument("--port", type=int, default=8911); ap.add_argument("--max-wait", type=float, default=30)
+    ap.add_argument("--save"); ap.add_argument("--load"); ap.add_argument("--port", type=int, default=8911); ap.add_argument("--max-wait", type=float, default=4)
     ap.add_argument("--text", default="bench/data/deep.txt"); ap.add_argument("--hook", help="command run during the last generation of a depth")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     a = ap.parse_args(); cmd = a.cmd[1:] if a.cmd[0] == "--" else a.cmd

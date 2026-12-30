@@ -9,19 +9,25 @@ STOP=logs/GPU_STOP
 tmo=$1; name=$2; shift 2
 log=logs/$name.log
 since=$(date '+%Y-%m-%d %H:%M:%S')
-D=/sys/class/drm/card1/device
+# the card numbers change between boots: find the Vega by vendor and size
+D=; for c in /sys/class/drm/card[0-9]; do [ "$(cat $c/device/vendor 2>/dev/null)" = 0x1002 ] && [ "$(cat $c/device/mem_info_vram_total 2>/dev/null || echo 0)" -gt 8000000000 ] && D=$c/device; done
+[ -n "$D" ] || { echo "no Vega found, no GPU work"; exit 97; }
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json   # only the Vega, never the GTX 960
 LIMIT=85; RESUME=70   # degrees C. LIMIT is the rule of the brief and holds for every sensor of the card
 kids(){ local p; for p in $(pgrep -P "$1"); do echo "$p"; kids "$p"; done; }
-sensors(){ e=$(($(cat $D/hwmon/hwmon*/temp1_input)/1000)); j=$(($(cat $D/hwmon/hwmon*/temp2_input)/1000)); m=$(($(cat $D/hwmon/hwmon*/temp3_input)/1000)); }
+T1=$(echo $D/hwmon/hwmon*/temp1_input)
+sensors(){ local a b c; a=$(cat $T1) && b=$(cat ${T1/temp1/temp2}) && c=$(cat ${T1/temp1/temp3}) && [ "$a" -gt 0 ] && [ "$b" -gt 0 ] && [ "$c" -gt 0 ] || return 1; e=$((a/1000)); j=$((b/1000)); m=$((c/1000)); }
+sensors || { echo "cannot read the temperatures of the Vega, no GPU work"; exit 97; }
 over(){ [ $e -gt $1 ] || [ $j -gt $1 ] || [ $m -gt $1 ]; }
 ( while sleep 2; do
-    sensors 2>/dev/null
+    if ! sensors; then
+      echo "SENSOR FAILED $(date +%s)"; kill -INT $(kids $(pgrep -P $$ -x timeout)); continue
+    fi
     c=0; for h in /sys/class/hwmon/hwmon*; do [ "$(cat $h/name)" = zenpower ] && t=$(cat $h/temp1_input) && [ "$t" -gt $c ] && c=$t; done
     echo "$(date +%T) edge=$e junction=$j mem=$m cpu_tdie=$((c/1000)) vram_mib=$(($(cat $D/mem_info_vram_used)/1048576)) busy=$(cat $D/gpu_busy_percent)"
     if over $LIMIT; then
       t=$(pgrep -P $$ -x timeout); k=$(kids $t); kill -STOP $k; echo "PAUSED $(date +%s) edge=$e junction=$j mem=$m"
-      while sleep 2; do sensors; over $RESUME || break; done
+      while sleep 2; do sensors && ! over $RESUME && break; done
       kill -CONT $k; echo "RESUMED $(date +%s) edge=$e junction=$j mem=$m"
     fi
   done >> "logs/$name.temps" ) & W=$!

@@ -24,6 +24,21 @@ RAM = "224 GB, channel A one module short"
 HZ = os.sysconf("SC_CLK_TCK")
 
 
+def find_card():
+    """device directory of the Vega: the card numbers change between boots"""
+    import glob
+    for d in sorted(glob.glob("/sys/class/drm/card[0-9]/device")):
+        try:
+            if open(d + "/vendor").read().strip() == "0x1002" and int(open(d + "/mem_info_vram_total").read()) > 8e9:
+                return d
+        except OSError:
+            pass
+    raise SystemExit("no Vega found")
+
+
+CARD = find_card()
+
+
 def http(port, path, body=None, timeout=1800):
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
@@ -78,11 +93,8 @@ def numa_gib(pid):
 
 
 def junction():
-    try:
-        import glob
-        return int(open(glob.glob("/sys/class/drm/card1/device/hwmon/hwmon*/temp2_input")[0]).read()) / 1000
-    except (OSError, IndexError):
-        return 0
+    import glob
+    return int(open(glob.glob(CARD + "/hwmon/hwmon*/temp2_input")[0]).read()) / 1000
 
 
 def cool_down(limit=70, max_wait=120):
@@ -106,7 +118,7 @@ def paused(tag, since):
 
 def vram():
     try:
-        return int(open("/sys/class/drm/card1/device/mem_info_vram_used").read()) // 2**20
+        return int(open(CARD + "/mem_info_vram_used").read()) // 2**20
     except OSError:
         return -1
 
