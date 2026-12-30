@@ -11,6 +11,7 @@
 #define MAX_EXPERT 1024
 #define MAX_IDS    256
 #define MAX_SHARE_TOKENS 8 // tokens of an assign with a share
+#define N_FILL     8 // copies after the graph for each layer, see cache_commit.comp
 
 layout(local_size_x = BLOCK_SIZE, local_size_y = 1, local_size_z = 1) in;
 
@@ -24,6 +25,7 @@ layout(push_constant) uniform parameter {
     uint64_t clock_;
     uint64_t decay;
     uint64_t carry;    // 0 without a share
+    uint64_t fills;    // [2*N_FILL] slots and experts that ggml_internal_cache_flush copies after the graph, 0 to copy within the graph
     int layer;
     int n_slots;
     int n_expert;
@@ -45,6 +47,7 @@ shared int s_ids  [MAX_IDS];
 shared int s_n_uniq;
 shared int s_n_miss;
 shared int s_n_host; // the misses left to the host are the first ones of s_miss
+shared int s_n_ins;  // with fills: the last ones of s_miss also get a slot, for later graphs
 
 // the victim candidate of each class list
 shared int     v_slot [MAX_CLASS];
@@ -132,6 +135,15 @@ void main() {
             carry.v[il] = int(acc & 0xfffful);
             n_keep      = keep < uint64_t(n) ? int(keep) : n;
         }
+        int n_ins = 0;
+        if (p.fills != 0ul) {
+            // the host computes all misses, those that would be copied get a slot after the graph
+            n_ins  = min(n - n_keep, N_FILL);
+            n_keep = n;
+            for (int k = 0; k < N_FILL; ++k) {
+                I32(p.fills).v[N_FILL + k] = -1;
+            }
+        }
         if (n_keep > 0) {
             // the misses with the lowest CRF, all the misses are used at the same clock
             for (int i = 1; i < n; ++i) {
@@ -194,13 +206,15 @@ void main() {
         }
         s_n_miss = n;
         s_n_host = n_keep;
+        s_n_ins  = n_keep == n ? n_ins : 0;
     }
     memoryBarrier();
     barrier();
     const int n_miss = s_n_miss;
     const int n_host = s_n_host;
+    const int n_ins  = s_n_ins;
 
-    for (int i = n_host; i < n_miss; ++i) {
+    for (int i = n_host - n_ins; i < n_miss; ++i) {
         // an empty slot, else the least recently used slot of each list not selected by this layer with the max age/2^class
         if (tid < n_class) {
             int     s     = HEAD(tid);
@@ -246,14 +260,26 @@ void main() {
                 }
             }
             if (v >= 0) {
-                const int k   = s_miss[i];
-                const int e   = s_uniq[k];
-                const int old = KEY(v);
-                if (old >= 0) {
+                const int  k     = s_miss[i];
+                const int  e     = s_uniq[k];
+                const int  old   = KEY(v);
+                const bool later = i < n_host;
+                if (later && map.v[map_off + e] < -2) {
+                    // its copy is under way
+                    v = -1;
+                } else if (old >= 0) {
                     map.v[old] = -1;
                 } else {
                     NFILL = NFILL + 1;
                 }
+                if (later && v >= 0) {
+                    KEY(v)             = map_off + e;
+                    map.v[map_off + e] = -3 - v;
+                    cache_move(v, cache_class_of(map_off + e));
+                    I32(p.fills).v[i - (n_host - n_ins)]          = v;
+                    I32(p.fills).v[i - (n_host - n_ins) + N_FILL] = e;
+                }
+                if (!later) {
                 KEY(v)              = map_off + e;
                 map.v[map_off + e]  = v;
                 s_slot[e]           = v;
@@ -261,6 +287,7 @@ void main() {
                 cache_move(v, cache_class_of(map_off + e));
                 LOG(3 + 2*(n_uniq - n_miss + i - n_host) + 0) = e;
                 LOG(3 + 2*(n_uniq - n_miss + i - n_host) + 1) = v;
+                }
             }
         }
         memoryBarrier();

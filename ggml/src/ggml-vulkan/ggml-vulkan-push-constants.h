@@ -1425,6 +1425,7 @@ struct vk_op_cache_assign_push_constants {
     uint64_t clock;
     uint64_t decay;
     uint64_t carry;
+    uint64_t fills;
     int32_t  layer;
     int32_t  n_slots;
     int32_t  n_expert;
@@ -1434,6 +1435,13 @@ struct vk_op_cache_assign_push_constants {
     int32_t  n_tokens;
     int32_t  share_q;
     int32_t  n_zero;
+};
+
+struct vk_op_cache_commit_push_constants {
+    uint64_t map;
+    uint64_t fills;
+    int32_t  n_expert;
+    int32_t  n_layer;
 };
 
 struct vk_op_cache_book_push_constants {

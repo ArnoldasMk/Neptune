@@ -4967,6 +4967,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_v4,  "cache_fill_v4",  cache_fill_v4_len,  cache_fill_v4_data,  "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_u32, "cache_fill_u32", cache_fill_u32_len, cache_fill_u32_data, "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_host_call,      "host_call",      host_call_len,      host_call_data,      "main", 1, sizeof(vk_op_host_call_push_constants),    {1, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_cache_commit, "cache_commit", cache_commit_len, cache_commit_data, "main", 1, sizeof(vk_op_cache_commit_push_constants), {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_cell_mask, "cell_mask", cell_mask_len, cell_mask_data, "main", 1, sizeof(vk_op_cell_mask_push_constants), {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_hc_write, "hc_write", hc_write_len, hc_write_data, "main", 1, sizeof(vk_op_hc_write_push_constants), {1, 1, 1}, {}, 1);
         if (device->subgroup_arithmetic && device->subgroup_require_full_support) {
@@ -17340,6 +17341,7 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
     ctx->gc.events.clear();
 
     ggml_vk_host_call_free(ctx);
+    ggml_vk_cache_flush_free(ctx);
     ggml_vk_stream_free(ctx);
 
     ctx->device->device.destroyFence(ctx->fence);
@@ -19548,6 +19550,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
                       (almost_ready && !ctx->almost_ready_fence_pending) ||
                       (submit_count == 0 && submitted_nodes >= 16) ||
                       (has_stream && ggml_vk_internal_op_is_stream_release(cgraph->nodes[i])) ||
+                      ggml_vk_internal_op_is_cache_flush(cgraph->nodes[i]) ||
                       (host_call && !ggml_vk_host_call_in_submission(ctx));
 
         bool enqueued = ggml_vk_build_graph(ctx, cgraph, i, cgraph->nodes[submit_node_idx], submit_node_idx, i + ctx->num_additional_fused_ops >= last_node, almost_ready, submit);
@@ -21377,8 +21380,15 @@ static ggml_backend_feature * ggml_backend_vk_get_features(ggml_backend_reg_t re
     return features + 1;
 }
 
+static void ggml_backend_vk_cache_flush_wait(ggml_backend_t backend) {
+    ggml_vk_cache_flush_wait((ggml_backend_vk_context *) backend->context);
+}
+
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     UNUSED(reg);
+    if (strcmp(name, "ggml_backend_cache_flush_wait") == 0) {
+        return (void *) ggml_backend_vk_cache_flush_wait;
+    }
     if (strcmp(name, "ggml_backend_inline_host_input_size") == 0) {
         return (void *) ggml_backend_vk_inline_host_input_size;
     }

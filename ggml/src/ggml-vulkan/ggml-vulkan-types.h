@@ -1211,6 +1211,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_cache_fill_u32;
     vk_pipeline pipeline_gdp_step;
     vk_pipeline pipeline_cell_mask;
+    vk_pipeline pipeline_cache_commit;
     vk_pipeline pipeline_hc_read;
     vk_pipeline pipeline_hc_write;
     vk_pipeline pipeline_host_call;
@@ -1604,6 +1605,7 @@ struct ggml_backend_vk_context {
     // while this thread records and submits the commands that follow. The commands from the first node that takes
     // the result of the call on are submitted when the function has returned
     struct vk_host_caller * host_caller = nullptr;
+    struct vk_cache_flush * cache_flush = nullptr; // see ggml_internal_cache_flush
     struct vk_stream * stream = nullptr; // see ggml_internal_stream_acquire
     bool host_call_pending  = false; // a call was posted and is not joined yet
     bool host_call_gated    = false; // the commands recorded since the last submit follow the result of a call

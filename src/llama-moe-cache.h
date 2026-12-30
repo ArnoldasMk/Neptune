@@ -74,6 +74,9 @@ public:
     // the experts of w in the caches of all devices
     std::vector<ggml_tensor *> get_experts_all(const ggml_tensor * w) const;
 
+    // at the end of a graph with lookups: the experts that the cache takes are copied after it (LLAMA_MOE_CACHE_ASYNC_FILL)
+    void build_flush(const llm_graph_context & g) const;
+
     // true while build_experts builds the experts of a layer that streams them, see llama_moe_cache_lookup::stream
     bool streaming() const;
 

@@ -236,7 +236,8 @@ static struct buffer_address ggml_dyn_tallocr_alloc(struct ggml_dyn_tallocr * al
                 }
             }
         }
-        if (best_fit_block == -1 && alloc->n_chunks < GGML_VBUFFER_MAX_CHUNKS && alloc->have[alloc->n_chunks] >= size) {
+        // a tensor of size 0 must not start a chunk that does not exist: it would have no address
+        if (best_fit_block == -1 && alloc->n_chunks < GGML_VBUFFER_MAX_CHUNKS && alloc->have[alloc->n_chunks] > 0 && alloc->have[alloc->n_chunks] >= size) {
             best_fit_chunk = ggml_dyn_tallocr_new_chunk(alloc, size);
             best_fit_block = 0;
         }

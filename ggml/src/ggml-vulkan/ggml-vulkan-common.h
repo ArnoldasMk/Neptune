@@ -262,6 +262,10 @@ bool ggml_vk_internal_op_is_stream_release(const ggml_tensor * node);
 // submits the copies of all ggml_internal_stream_acquire of the graph to the second queue. true if there are any
 bool ggml_vk_stream_begin(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph);
 void ggml_vk_stream_free(ggml_backend_vk_context * ctx);
+bool ggml_vk_internal_op_is_cache_flush(const ggml_tensor * node);
+// wait for the copies of all ggml_internal_cache_flush: before the host reads or changes the cache
+void ggml_vk_cache_flush_wait(ggml_backend_vk_context * ctx);
+void ggml_vk_cache_flush_free(ggml_backend_vk_context * ctx);
 // true if the node takes the result of a ggml_internal_host_call
 bool ggml_vk_internal_op_reads_host_call(const ggml_tensor * node);
 // after the commands of a ggml_internal_host_call were submitted: have its function called when they are done
