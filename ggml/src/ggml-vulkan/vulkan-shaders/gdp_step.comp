@@ -1,0 +1,151 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// ggml_internal_gdp_step: the Gated DeltaProduct layer of NemoChonk for one token, from the products with the input to the input of the
+// output matrix: causal convolution + silu, norm of q and k, three updates of the state, read, gate, norm.
+// One workgroup of two subgroups per head: each has half of the rows of the state, an invocation has one column. The state has room
+// for 128 columns, but the values have 64: the other columns are always zero.
+
+#define D 128 // rows of the state
+#define V 64  // columns
+#define R 3   // updates per token
+
+layout(local_size_x = 2*V, local_size_y = 1, local_size_z = 1) in; // two subgroups of V
+
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict readonly buffer RF32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) restrict readonly buffer RV4  { vec4  v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict buffer F32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) restrict buffer V4  { vec4  v[]; };
+
+layout(push_constant) uniform parameter {
+    uint64_t q;      // [D*H]
+    uint64_t k;      // [D*H*R]
+    uint64_t val;    // [V*H*R]
+    uint64_t beta;   // [H*R]
+    uint64_t decay;  // [H]
+    uint64_t gate;   // [V*H], after silu
+    uint64_t conv;   // [4, D*H + D*H*R + V*H*R]
+    uint64_t conv_s; // [3, D*H + D*H*R + V*H*R], in place
+    uint64_t state;  // [D, D, H], in place
+    uint64_t norm;   // [V*H]
+    uint64_t dst;    // [V*H]
+    uint     H;
+    float    eps;    // of the last norm
+    float    scale;
+} p;
+
+#define N_BLK (2 + 2*R + R) // blocks of V channels: q, the keys, the values
+#define N_LD  6             // of one subgroup
+
+shared float mixed[N_BLK*V];
+shared vec4  norm2[2];
+shared float red[R + 1][2][V];
+
+void main() {
+    const uint c = gl_SubgroupInvocationID;
+    const uint u = gl_SubgroupID;
+    const uint h = gl_WorkGroupID.x;
+    const uint H = p.H;
+
+    // all loads first, without branches between them: they are bound by the latency of the memory
+    RV4  conv  = RV4(p.conv);
+    F32  cs    = F32(p.conv_s);
+    V4   state = V4(p.state);
+    uint  ch[N_LD];
+    float x [N_LD];
+    float s0[N_LD];
+    float s1[N_LD];
+    float s2[N_LD];
+    vec4  w [N_LD];
+    [[unroll]] for (uint j = 0; j < N_LD; ++j) {
+        const uint b  = min(u*N_LD + j, N_BLK - 1);
+        const bool iq = b < 2;
+        const bool ik = b < 2 + 2*R;
+        const uint o  = iq ? h*D + b*V : ik ? (((b - 2)/2)*H + h)*D + ((b - 2) % 2)*V : ((b - 2 - 2*R)*H + h)*V;
+        const uint64_t addr = iq ? p.q : ik ? p.k : p.val;
+        ch[j] = (iq ? 0 : ik ? H*D : H*D*(1 + R)) + o + c;
+        x [j] = RF32(addr).v[o + c];
+        s0[j] = cs.v[ch[j]*3 + 0];
+        s1[j] = cs.v[ch[j]*3 + 1];
+        s2[j] = cs.v[ch[j]*3 + 2];
+        w [j] = conv.v[ch[j]];
+    }
+    const uint col = (h*D + c)*(D/4) + u*(D/8);
+    vec4 s4[D/8];
+    [[unroll]] for (uint r = 0; r < D/8; ++r) {
+        s4[r] = state.v[col + r];
+    }
+    const uint  idx  = h*V + c;
+    const float gate = RF32(p.gate).v[idx];
+    const float norm = RF32(p.norm).v[idx];
+    float beta[R];
+    [[unroll]] for (uint t = 0; t < R; ++t) {
+        beta[t] = RF32(p.beta).v[t*H + h];
+    }
+    // the decay is part of the first update
+    const float g = exp(RF32(p.decay).v[h]);
+
+    [[unroll]] for (uint j = 0; j < N_LD; ++j) {
+        const uint b = u*N_LD + j;
+        if (b < N_BLK) {
+            const float m = dot(vec4(s0[j], s1[j], s2[j], x[j]), w[j]);
+            mixed[b*V + c] = m / (1.0 + exp(-m));
+            cs.v[ch[j]*3 + 0] = s1[j];
+            cs.v[ch[j]*3 + 1] = s2[j];
+            cs.v[ch[j]*3 + 2] = x[j];
+        }
+    }
+    barrier();
+
+    // q, then the R keys: the rows of this subgroup, normalized
+    vec4 k_n = vec4(mixed[u*V + c], mixed[D + u*V + c], mixed[2*D + u*V + c], mixed[3*D + u*V + c]);
+    const vec4 ss = subgroupAdd(k_n*k_n);
+    if (subgroupElect()) {
+        norm2[u] = ss;
+    }
+    barrier();
+    k_n *= inversesqrt(norm2[0] + norm2[1] + 1e-6);
+
+    float s[V];
+    [[unroll]] for (uint r = 0; r < D/8; ++r) {
+        s[4*r + 0] = s4[r].x*g;
+        s[4*r + 1] = s4[r].y*g;
+        s[4*r + 2] = s4[r].z*g;
+        s[4*r + 3] = s4[r].w*g;
+    }
+
+    [[unroll]] for (uint t = 0; t < R; ++t) {
+        const float key = k_n[1 + t];
+        float kv = 0.0;
+        [[unroll]] for (uint r = 0; r < V; ++r) {
+            kv += s[r]*subgroupBroadcast(key, r);
+        }
+        red[t][u][c] = kv;
+        barrier();
+        const float delta = (mixed[(2 + 2*R + t)*V + c] - red[t][0][c] - red[t][1][c])*beta[t];
+        [[unroll]] for (uint r = 0; r < V; ++r) {
+            s[r] += subgroupBroadcast(key, r)*delta;
+        }
+    }
+
+    float o = 0.0;
+    [[unroll]] for (uint r = 0; r < V; ++r) {
+        o += s[r]*subgroupBroadcast(k_n[0], r);
+    }
+    [[unroll]] for (uint r = 0; r < D/8; ++r) {
+        state.v[col + r] = vec4(s[4*r + 0], s[4*r + 1], s[4*r + 2], s[4*r + 3]);
+    }
+    red[R][u][c] = o;
+    barrier();
+
+    if (u == 0) {
+        const float y = (red[R][0][c] + red[R][1][c])*p.scale*gate;
+        F32(p.dst).v[idx] = y*inversesqrt(subgroupAdd(y*y)/float(V) + p.eps)*norm;
+    }
+}

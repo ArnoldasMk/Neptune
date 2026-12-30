@@ -271,6 +271,7 @@ bool ggml_vk_host_call_device_waits(ggml_backend_vk_context * ctx);
 void ggml_vk_host_call_wait(ggml_backend_vk_context * ctx, vk_context & subctx);
 // true once after a wait of the device ran into its limit: the results since then are wrong
 bool ggml_vk_host_call_timed_out(ggml_backend_vk_context * ctx);
+uint64_t ggml_vk_host_call_wait_ns(ggml_backend_vk_context * ctx);
 
 // graph
 void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subctx);

@@ -1468,6 +1468,33 @@ struct vk_op_host_call_push_constants {
     uint32_t n_args;
 };
 
+// see gdp_step.comp, hc_read.comp and hc_write.comp
+struct vk_op_gdp_step_push_constants {
+    uint64_t src[10]; // q, k, v, beta, decay, gate, conv, conv_s, state, norm
+    uint64_t dst;
+    uint32_t H;
+    float    eps;
+    float    scale;
+};
+
+struct vk_op_hc_read_push_constants {
+    uint64_t streams;
+    uint64_t weights;
+    uint64_t norm;
+    uint64_t dst;
+    uint32_t n_embd;
+    float    eps;
+};
+
+struct vk_op_hc_write_push_constants {
+    uint64_t streams;
+    uint64_t mix;
+    uint64_t weights;
+    uint64_t update;
+    uint64_t dst;
+    uint32_t n;
+};
+
 struct vk_op_host_wait_push_constants {
     uint64_t sync_addr;
     uint64_t max_ticks;

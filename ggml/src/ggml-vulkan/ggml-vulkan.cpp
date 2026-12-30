@@ -1065,7 +1065,7 @@ void ggml_vk_timeline_mark(const char * what) {
 }
 
 // called when the device is idle
-void ggml_vk_timeline_flush(const vk_device & device) {
+void ggml_vk_timeline_flush(const vk_device & device, uint64_t wait_ns) {
     auto & tl = ggml_vk_get_timeline();
     if (tl.file == nullptr || tl.subs.empty()) {
         return;
@@ -1081,7 +1081,7 @@ void ggml_vk_timeline_flush(const vk_device & device) {
         for (const auto & m : tl.marks) {
             fprintf(tl.file, "M %lld %s\n", (long long) m.first, m.second);
         }
-        fprintf(tl.file, "G\n");
+        fprintf(tl.file, "W %llu\nG\n", (unsigned long long) wait_ns);
         fflush(tl.file);
         tl.marks.clear();
     }
@@ -4967,6 +4967,13 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_v4,  "cache_fill_v4",  cache_fill_v4_len,  cache_fill_v4_data,  "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_cache_fill_u32, "cache_fill_u32", cache_fill_u32_len, cache_fill_u32_data, "main", 1, sizeof(vk_op_cache_fill_push_constants),   {1, 1, 1}, {}, 1);
         ggml_vk_create_pipeline(device, device->pipeline_host_call,      "host_call",      host_call_len,      host_call_data,      "main", 1, sizeof(vk_op_host_call_push_constants),    {1, 1, 1}, {}, 1);
+        ggml_vk_create_pipeline(device, device->pipeline_hc_write, "hc_write", hc_write_len, hc_write_data, "main", 1, sizeof(vk_op_hc_write_push_constants), {1, 1, 1}, {}, 1);
+        if (device->subgroup_arithmetic && device->subgroup_require_full_support) {
+            ggml_vk_create_pipeline(device, device->pipeline_hc_read, "hc_read", hc_read_len, hc_read_data, "main", 1, sizeof(vk_op_hc_read_push_constants), {1, 1, 1}, {12}, 1, true, true); // 12*256 = 3072 columns
+            if (device->subgroup_size == 64 && device->subgroup_ballot) {
+                ggml_vk_create_pipeline(device, device->pipeline_gdp_step, "gdp_step", gdp_step_len, gdp_step_data, "main", 1, sizeof(vk_op_gdp_step_push_constants), {1, 1, 1}, {}, 1, true, true, 64);
+            }
+        }
         if (device->shader_clock && device->coherent_memory) {
             ggml_vk_create_pipeline(device, device->pipeline_host_wait, "host_wait", host_wait_len, host_wait_data, "main", 1, sizeof(vk_op_host_wait_push_constants), {1, 1, 1}, {}, 1);
         }
@@ -17987,7 +17994,7 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
     }
     if (ggml_vk_timeline_enabled()) {
         ggml_vk_timeline_mark("sync");
-        ggml_vk_timeline_flush(ctx->device);
+        ggml_vk_timeline_flush(ctx->device, ggml_vk_host_call_wait_ns(ctx));
     }
 }
 

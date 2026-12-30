@@ -1209,6 +1209,9 @@ struct vk_device_struct {
     vk_pipeline pipeline_cache_book;
     vk_pipeline pipeline_cache_fill_v4;
     vk_pipeline pipeline_cache_fill_u32;
+    vk_pipeline pipeline_gdp_step;
+    vk_pipeline pipeline_hc_read;
+    vk_pipeline pipeline_hc_write;
     vk_pipeline pipeline_host_call;
     vk_pipeline pipeline_host_wait;
     vk_pipeline pipeline_host_add_v4;
@@ -1395,7 +1398,7 @@ typedef std::weak_ptr<vk_context_struct> vk_context_ref;
 
 // GGML_VK_TIMELINE=FILE: writes the times of each submission (record, submit, start and end on the device) and of each host call
 void ggml_vk_timeline_mark(const char * what);
-void ggml_vk_timeline_flush(const vk_device & device);
+void ggml_vk_timeline_flush(const vk_device & device, uint64_t wait_ns);
 bool ggml_vk_timeline_enabled();
 
 struct ggml_vk_garbage_collector {

@@ -351,7 +351,7 @@ static vk_host_caller * ggml_vk_get_host_caller(ggml_backend_vk_context * ctx) {
             ctx->host_caller->events = std::clamp(atoi(e), 0, 2);
         }
         if (ctx->host_caller->events > 1) {
-            static_assert(sizeof(vk_host_caller::sync_t) == 128);
+            static_assert(sizeof(vk_host_caller::sync_t) == 128 && offsetof(vk_host_caller::sync_t, timeout) == 64 && offsetof(vk_host_caller::sync_t, ticks) == 68);
             void * mem = ctx->device->pipeline_host_wait ? ggml_vk_host_malloc(sizeof(vk_host_caller::sync_t), true) : nullptr;
             if (mem == nullptr) {
                 GGML_LOG_WARN("ggml_vulkan: the device cannot wait for the host, GGML_VK_HOST_CALL_EVENTS=1 is used\n");
@@ -418,6 +418,12 @@ void ggml_vk_host_call_wait(ggml_backend_vk_context * ctx, vk_context & subctx) 
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_host_wait, { vk_subbuffer{ sync_buf, sync_offs, sizeof(vk_host_caller::sync_t) } }, pc, { 1, 1, 1 });
     ggml_vk_sync_buffers(ctx, subctx);
     ctx->host_call_pending = false;
+}
+
+// sum of the waits of the device since the start in ns, for GGML_VK_TIMELINE
+uint64_t ggml_vk_host_call_wait_ns(ggml_backend_vk_context * ctx) {
+    vk_host_caller * hc = ctx->host_caller;
+    return hc != nullptr && hc->sync != nullptr ? (uint64_t) (hc->sync->ticks.load()*(double) ctx->device->properties.limits.timestampPeriod) : 0;
 }
 
 bool ggml_vk_host_call_timed_out(ggml_backend_vk_context * ctx) {
@@ -558,6 +564,76 @@ static void ggml_vk_host_add(ggml_backend_vk_context * ctx, vk_context & subctx,
     ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { (uint32_t) ggml_nrows(dst), (uint32_t) ((n + 255)/256), 1 });
 }
 
+static bool ggml_vk_f32_contiguous(const ggml_tensor * t, int64_t n) {
+    return t != nullptr && t->type == GGML_TYPE_F32 && ggml_is_contiguous(t) && ggml_nelements(t) == n;
+}
+
+// ggml_internal_gdp_step: src q, k, v, beta, decay, gate, conv, conv_s, state, norm. In place on conv_s and state
+static bool ggml_vk_gdp_step_supported(const vk_device & device, const ggml_tensor * op) {
+    if (device->pipeline_gdp_step == nullptr || op->src[4] == nullptr || op->src[9] == nullptr) {
+        return false;
+    }
+    const int64_t H  = ggml_nelements(op->src[4]);
+    const int64_t ch = H*(128*4 + 64*3);
+    return ggml_vk_f32_contiguous(op, 64*H) &&
+        ggml_vk_f32_contiguous(op->src[0], 128*H) && ggml_vk_f32_contiguous(op->src[1], 3*128*H) && ggml_vk_f32_contiguous(op->src[2], 3*64*H) &&
+        ggml_vk_f32_contiguous(op->src[3], 3*H) && ggml_vk_f32_contiguous(op->src[4], H) && ggml_vk_f32_contiguous(op->src[5], 64*H) &&
+        ggml_vk_f32_contiguous(op->src[6], 4*ch) && ggml_vk_f32_contiguous(op->src[7], 3*ch) && ggml_vk_f32_contiguous(op->src[8], 128*128*H) &&
+        ggml_vk_f32_contiguous(op->src[9], 64*H);
+}
+
+static float ggml_vk_internal_op_param_f32(const ggml_tensor * op, int i) {
+    float v;
+    memcpy(&v, &op->op_params[GGML_INTERNAL_OP_PARAMS + i], sizeof(v));
+    return v;
+}
+
+static void ggml_vk_gdp_step(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    vk_op_gdp_step_push_constants pc = {};
+    for (int i = 0; i < 10; ++i) {
+        pc.src[i] = ggml_vk_tensor_bda(ctx, dst->src[i]);
+    }
+    pc.dst   = ggml_vk_tensor_bda(ctx, dst);
+    pc.H     = (uint32_t) ggml_nelements(dst->src[4]);
+    pc.eps   = ggml_vk_internal_op_param_f32(dst, 0);
+    pc.scale = 1.0f/sqrtf(128.0f); // as in ggml_gated_delta_net
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_gdp_step, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_gdp_step, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H, 1, 1 });
+}
+
+// ggml_internal_hc_read: src streams [3, n_embd*n_tokens], weights [3], norm [n_embd]
+static bool ggml_vk_hc_read_supported(const vk_device & device, const ggml_tensor * op) {
+    const int64_t n_embd = op->ne[0];
+    return device->pipeline_hc_read != nullptr && n_embd == 3072 && op->ne[2] == 1 && op->ne[3] == 1 && op->ne[1] <= 65535 && ggml_vk_f32_contiguous(op, ggml_nelements(op)) &&
+        ggml_vk_f32_contiguous(op->src[0], 3*ggml_nelements(op)) && ggml_vk_f32_contiguous(op->src[1], 3) && ggml_vk_f32_contiguous(op->src[2], n_embd);
+}
+
+static void ggml_vk_hc_read(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const vk_op_hc_read_push_constants pc = {
+        ggml_vk_tensor_bda(ctx, dst->src[0]), ggml_vk_tensor_bda(ctx, dst->src[1]), ggml_vk_tensor_bda(ctx, dst->src[2]), ggml_vk_tensor_bda(ctx, dst),
+        (uint32_t) dst->ne[0], ggml_vk_internal_op_param_f32(dst, 0),
+    };
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_hc_read, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_hc_read, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { (uint32_t) dst->ne[1], 1, 1 });
+}
+
+// ggml_internal_hc_write: src streams [3, n], mix [3, 3], weights [3], update [n]
+static bool ggml_vk_hc_write_supported(const vk_device & device, const ggml_tensor * op) {
+    return device->pipeline_hc_write != nullptr && op->ne[0] == 3 && ggml_nelements(op) <= UINT32_MAX && ggml_vk_f32_contiguous(op, ggml_nelements(op)) &&
+        ggml_vk_f32_contiguous(op->src[0], ggml_nelements(op)) && ggml_vk_f32_contiguous(op->src[1], 9) && ggml_vk_f32_contiguous(op->src[2], 3) &&
+        ggml_vk_f32_contiguous(op->src[3], ggml_nelements(op)/3);
+}
+
+static void ggml_vk_hc_write(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const vk_op_hc_write_push_constants pc = {
+        ggml_vk_tensor_bda(ctx, dst->src[0]), ggml_vk_tensor_bda(ctx, dst->src[1]), ggml_vk_tensor_bda(ctx, dst->src[2]), ggml_vk_tensor_bda(ctx, dst->src[3]),
+        ggml_vk_tensor_bda(ctx, dst), (uint32_t) (ggml_nelements(dst)/3),
+    };
+    const uint32_t n_wg = CEIL_DIV(pc.n, 256);
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_hc_write, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_hc_write, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { std::min(n_wg, 65535u), CEIL_DIV(n_wg, 65535u), 1 });
+}
+
 bool ggml_vk_internal_op_is_host_call(const ggml_tensor * node) {
     return ggml_vk_internal_op_is(node, "ggml_internal_host_call");
 }
@@ -585,6 +661,9 @@ std::vector<const ggml_tensor *> ggml_vk_internal_op_writes(const ggml_tensor * 
         }
         return { node->src[1], node->src[2], node->src[3], node->src[4] }; // map, lru, crf, last_use
     }
+    if (ggml_vk_internal_op_is(node, "ggml_internal_gdp_step")) {
+        return { node->src[7], node->src[8] }; // the states
+    }
     if (ggml_vk_internal_op_is(node, "ggml_internal_cache_book")) {
         return { node->src[2], node->src[3], node->src[4] }; // crf, last_use, clock
     }
@@ -601,6 +680,9 @@ static const ggml_vk_internal_op ggml_vk_internal_ops[] = {
     { "ggml_internal_cache_assign", ggml_vk_cache_assign_supported, ggml_vk_cache_assign },
     { "ggml_internal_cache_book",   ggml_vk_cache_book_supported,   ggml_vk_cache_book   },
     { "ggml_internal_cache_fill",   ggml_vk_cache_fill_supported,   ggml_vk_cache_fill   },
+    { "ggml_internal_gdp_step",     ggml_vk_gdp_step_supported,     ggml_vk_gdp_step     },
+    { "ggml_internal_hc_read",      ggml_vk_hc_read_supported,      ggml_vk_hc_read      },
+    { "ggml_internal_hc_write",     ggml_vk_hc_write_supported,     ggml_vk_hc_write     },
     { "ggml_internal_host_call",    ggml_vk_host_call_supported,    ggml_vk_host_call    },
     { "ggml_internal_host_add",     ggml_vk_host_add_supported,     ggml_vk_host_add     },
 };

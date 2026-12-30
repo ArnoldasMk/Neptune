@@ -4890,7 +4890,12 @@ private:
                     } else {
                         // skip ordinary mid-prompt checkpoints, unless the batch starts a user
                         // message or we are near the end of the prompt
-                        if (!is_user_start && !near_prompt_end) {
+                        // LLAMA_CHECKPOINT_EVERY=N: also every N tokens, so that an edit within a long message does not process all of it again
+                        static const char * env_every = getenv("LLAMA_CHECKPOINT_EVERY");
+                        static const int32_t every = env_every ? atoi(env_every) : 0;
+                        const int64_t n_last_ckpt = slot.prompt.checkpoints.empty() ? 0 : slot.prompt.checkpoints.back()->n_tokens;
+                        const bool periodic = every > 0 && n_tokens_start >= n_last_ckpt + every;
+                        if (!is_user_start && !near_prompt_end && !periodic) {
                             do_checkpoint = false;
                         }
                     }

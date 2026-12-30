@@ -1,0 +1,69 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// ggml_internal_hc_read: weighted sum of the 3 residual streams, RMS norm, scale. One workgroup per token
+
+#define WG 256
+#define MAX_ITER 16
+
+layout(constant_id = 0) const uint N_ITER = MAX_ITER; // CEIL_DIV(n_embd, WG)
+
+layout(local_size_x = WG, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict readonly  buffer RF32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) restrict writeonly buffer WF32 { float v[]; };
+
+layout(push_constant) uniform parameter {
+    uint64_t streams; // [3, n_embd*n_tokens]
+    uint64_t weights; // [3]
+    uint64_t norm;    // [n_embd]
+    uint64_t dst;     // [n_embd, n_tokens]
+    uint     n_embd;  // at most WG*MAX_ITER
+    float    eps;
+} p;
+
+shared float part[WG];
+
+void main() {
+    const uint tid = gl_SubgroupID*gl_SubgroupSize + gl_SubgroupInvocationID;
+    const uint t   = gl_WorkGroupID.x*p.n_embd;
+    RF32 s = RF32(p.streams);
+
+    // all loads first, without branches between them: they are bound by the latency of the memory
+    const vec3 w = vec3(RF32(p.weights).v[0], RF32(p.weights).v[1], RF32(p.weights).v[2]);
+    vec3  x[MAX_ITER];
+    float n[MAX_ITER];
+    [[unroll]] for (uint j = 0; j < N_ITER; ++j) {
+        const uint i = min(tid + j*WG, p.n_embd - 1);
+        const uint o = (t + i)*3;
+        x[j] = vec3(s.v[o], s.v[o + 1], s.v[o + 2]);
+        n[j] = RF32(p.norm).v[i];
+    }
+    float y[MAX_ITER];
+    float sum = 0.0;
+    [[unroll]] for (uint j = 0; j < N_ITER; ++j) {
+        y[j] = tid + j*WG < p.n_embd ? dot(w, x[j]) : 0.0;
+        sum += y[j]*y[j];
+    }
+    const float sg = subgroupAdd(sum);
+    if (subgroupElect()) {
+        part[gl_SubgroupID] = sg;
+    }
+    barrier();
+    float total = 0.0;
+    for (uint j = 0; j < gl_NumSubgroups; ++j) {
+        total += part[j];
+    }
+    const float f = inversesqrt(total/float(p.n_embd) + p.eps);
+    [[unroll]] for (uint j = 0; j < N_ITER; ++j) {
+        const uint i = tid + j*WG;
+        if (i < p.n_embd) {
+            WF32(p.dst).v[t + i] = y[j]*f*n[j];
+        }
+    }
+}

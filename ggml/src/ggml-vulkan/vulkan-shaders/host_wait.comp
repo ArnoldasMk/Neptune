@@ -14,7 +14,6 @@ layout(buffer_reference, std430, buffer_reference_align = 64) coherent volatile 
     uint served;     // number of served calls, written by the host
     uint pad0[15];
     uint timeout;    // 1 after a wait ran into the limit
-    uint pad1[15];
     uint ticks;      // sum of all waits
 };
 
