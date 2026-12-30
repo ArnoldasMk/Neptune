@@ -121,6 +121,7 @@ struct ggml_dyn_tallocr {
     size_t max_chunk_size;
     struct tallocr_chunk * chunks[GGML_VBUFFER_MAX_CHUNKS];
     int n_chunks;
+    size_t have[GGML_VBUFFER_MAX_CHUNKS]; // size of the chunks that are allocated already, 0 if not used, see ggml_gallocr_keep_chunks
 
 #ifdef GGML_ALLOCATOR_DEBUG
     struct {
@@ -218,6 +219,26 @@ static struct buffer_address ggml_dyn_tallocr_alloc(struct ggml_dyn_tallocr * al
                 best_fit_block = i;
                 best_fit_size = block->size;
             }
+        }
+    }
+
+    if (best_fit_block == -1 && alloc->have[0] > 0) {
+        // the end of a chunk that is large enough as it is, else the next chunk if that one is
+        size_t best_left = SIZE_MAX;
+        for (int c = 0; c < alloc->n_chunks; ++c) {
+            struct tallocr_chunk * chunk = alloc->chunks[c];
+            if (chunk->n_free_blocks > 0) {
+                struct free_block * block = &chunk->free_blocks[chunk->n_free_blocks - 1];
+                if (block->size >= size && block->offset + size <= alloc->have[c] && alloc->have[c] - block->offset - size < best_left) {
+                    best_fit_chunk = c;
+                    best_fit_block = chunk->n_free_blocks - 1;
+                    best_left      = alloc->have[c] - block->offset - size;
+                }
+            }
+        }
+        if (best_fit_block == -1 && alloc->n_chunks < GGML_VBUFFER_MAX_CHUNKS && alloc->have[alloc->n_chunks] >= size) {
+            best_fit_chunk = ggml_dyn_tallocr_new_chunk(alloc, size);
+            best_fit_block = 0;
         }
     }
 
@@ -447,6 +468,27 @@ static struct vbuffer * ggml_vbuffer_alloc(ggml_backend_buffer_type_t buft, cons
         ggml_backend_buffer_set_usage(buf->chunks[n], usage);
     }
     return buf;
+}
+
+// replace only the chunks that are too small, the others keep their size and content
+static bool ggml_vbuffer_grow(struct vbuffer * buf, ggml_backend_buffer_type_t buft, const struct ggml_dyn_tallocr * talloc, enum ggml_backend_buffer_usage usage) {
+    // free first, so that growing does not need room for both
+    for (int n = 0; n < talloc->n_chunks; n++) {
+        if (buf->chunks[n] != NULL && talloc->chunks[n]->max_size > ggml_backend_buffer_get_size(buf->chunks[n])) {
+            ggml_backend_buffer_free(buf->chunks[n]);
+            buf->chunks[n] = NULL;
+        }
+    }
+    for (int n = 0; n < talloc->n_chunks; n++) {
+        if (buf->chunks[n] == NULL) {
+            buf->chunks[n] = ggml_backend_buft_alloc_buffer(buft, talloc->chunks[n]->max_size);
+            if (buf->chunks[n] == NULL) {
+                return false;
+            }
+            ggml_backend_buffer_set_usage(buf->chunks[n], usage);
+        }
+    }
+    return true;
 }
 
 static void ggml_vbuffer_tensor_alloc(struct vbuffer * buf, struct ggml_tensor * tensor, struct buffer_address buf_addr) {
@@ -889,6 +931,19 @@ static void ggml_gallocr_alloc_graph_impl(ggml_gallocr_t galloc, struct ggml_cgr
     }
 }
 
+// Graphs of different shapes need chunks of different sizes. By default all chunks are allocated again when one of them is too small,
+// with the sizes of the new graph. A prompt of many ubatches changes the shape each time, and right after the free of a large chunk
+// the driver can put the new one in system memory.
+// GGML_ALLOC_KEEP_CHUNKS=1 places the tensors in the chunks that are there, and grows only a chunk that is too small.
+static bool ggml_gallocr_keep_chunks(void) {
+    static int keep = -1;
+    if (keep < 0) {
+        const char * env = getenv("GGML_ALLOC_KEEP_CHUNKS");
+        keep = env != NULL && atoi(env) != 0;
+    }
+    return keep != 0;
+}
+
 static bool ggml_gallocr_reserve_n_impl(
         ggml_gallocr_t galloc, struct ggml_cgraph * graph, const int * node_buffer_ids, const int * leaf_buffer_ids, bool no_alloc) {
     size_t min_hash_size = graph->n_nodes + graph->n_leafs;
@@ -909,6 +964,9 @@ static bool ggml_gallocr_reserve_n_impl(
     // reset allocators
     for (int i = 0; i < galloc->n_buffers; i++) {
         ggml_dyn_tallocr_reset(galloc->buf_tallocs[i]);
+        for (int c = 0; c < GGML_VBUFFER_MAX_CHUNKS; c++) {
+            galloc->buf_tallocs[i]->have[c] = ggml_gallocr_keep_chunks() && !no_alloc && galloc->buffers[i] != NULL ? ggml_vbuffer_chunk_size(galloc->buffers[i], c) : 0;
+        }
     }
 
     // allocate in hash table
@@ -995,7 +1053,6 @@ static bool ggml_gallocr_reserve_n_impl(
             realloc = false;
         }
         if (realloc) {
-#ifndef NDEBUG
             {
                 size_t cur_size = galloc->buffers[i] ? ggml_vbuffer_size(galloc->buffers[i]) : 0;
                 if (cur_size > 0) {
@@ -1003,7 +1060,16 @@ static bool ggml_gallocr_reserve_n_impl(
                         __func__, ggml_backend_buft_name(galloc->bufts[i]), cur_size / 1024.0 / 1024.0, new_size / 1024.0 / 1024.0);
                 }
             }
-#endif
+            if (ggml_gallocr_keep_chunks() && !no_alloc && galloc->buffers[i] != NULL) {
+                galloc->pool->gen++;
+                if (!ggml_vbuffer_grow(galloc->buffers[i], galloc->bufts[i], galloc->buf_tallocs[i], GGML_BACKEND_BUFFER_USAGE_COMPUTE)) {
+                    GGML_LOG_ERROR("%s: failed to grow %s buffer to size %zu\n", __func__, ggml_backend_buft_name(galloc->bufts[i]), new_size);
+                    ggml_vbuffer_free(galloc->buffers[i]);
+                    galloc->buffers[i] = NULL;
+                    return false;
+                }
+                continue;
+            }
             // a shared buffer keeps the size of every chunk, the other allocators may need it
             // free the old buffer first, so that growing it does not need room for both
             size_t prev_sizes[GGML_VBUFFER_MAX_CHUNKS] = { 0 };

@@ -2660,7 +2660,8 @@ ggml_backend_sched_t ggml_backend_sched_new(
         struct ggml_backend_dev_props props;
         ggml_backend_dev_get_props(ggml_backend_get_device(backends[b]), &props);
         ggml_backend_dev_t dev = ggml_backend_get_device(backends[b]);
-        const auto inline_size = dev ? (size_t (*)(void)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_inline_host_input_size") : nullptr;
+        ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
+        const auto inline_size = reg ? (size_t (*)(void)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_inline_host_input_size") : nullptr;
         sched->inline_host_input_size[b] = inline_size && backends[b]->iface.set_tensor_async != NULL && !ggml_backend_is_meta(backends[b]) ? inline_size() : 0;
         sched->fast_async_host_input[b] = props.caps.fast_async_host_input && backends[b]->iface.set_tensor_async != NULL && !ggml_backend_is_meta(backends[b]);
 

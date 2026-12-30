@@ -3315,6 +3315,16 @@ common_speculative_init_result::common_speculative_init_result(
     cparams.n_rs_seq  = 0;
     cparams.ctx_other = ctx_tgt;
 
+    // LLAMA_SPEC_DRAFT_UBATCH=N: a small micro-batch keeps the compute buffers of the draft context small when it cannot share those of the target
+    // LLAMA_SPEC_DRAFT_MOE_CACHE_MIB=N: an expert cache for the draft context
+    if (const char * env = getenv("LLAMA_SPEC_DRAFT_UBATCH")) {
+        cparams.n_ubatch = std::max(1, atoi(env));
+    }
+    if (const char * env = getenv("LLAMA_SPEC_DRAFT_MOE_CACHE_MIB")) {
+        cparams.moe_cache_size      = (size_t) std::max(0, atoi(env))*1024*1024;
+        cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
+    }
+
     std::string model_path;
     if (has_draft) {
         model_path = params.speculative.draft.mparams.path;
