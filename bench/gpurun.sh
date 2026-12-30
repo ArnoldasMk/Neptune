@@ -19,12 +19,12 @@ T1=$(echo $D/hwmon/hwmon*/temp1_input)
 sensors(){ local a b c; a=$(cat $T1) && b=$(cat ${T1/temp1/temp2}) && c=$(cat ${T1/temp1/temp3}) && [ "$a" -gt 0 ] && [ "$b" -gt 0 ] && [ "$c" -gt 0 ] || return 1; e=$((a/1000)); j=$((b/1000)); m=$((c/1000)); }
 sensors || { echo "cannot read the temperatures of the Vega, no GPU work"; exit 97; }
 over(){ [ $e -gt $1 ] || [ $j -gt $1 ] || [ $m -gt $1 ]; }
-( while sleep 2; do
+( while sleep ${TEMP_S:-2}; do
     if ! sensors; then
       echo "SENSOR FAILED $(date +%s)"; kill -INT $(kids $(pgrep -P $$ -x timeout)); continue
     fi
     c=0; for h in /sys/class/hwmon/hwmon*; do [ "$(cat $h/name)" = zenpower ] && t=$(cat $h/temp1_input) && [ "$t" -gt $c ] && c=$t; done
-    echo "$(date +%T) edge=$e junction=$j mem=$m cpu_tdie=$((c/1000)) vram_mib=$(($(cat $D/mem_info_vram_used)/1048576)) busy=$(cat $D/gpu_busy_percent)"
+    echo "$(date +%T) edge=$e junction=$j mem=$m cpu_tdie=$((c/1000)) vram_mib=$(($(cat $D/mem_info_vram_used)/1048576)) gtt_mib=$(($(cat $D/mem_info_gtt_used)/1048576)) busy=$(cat $D/gpu_busy_percent)"
     if over $LIMIT; then
       t=$(pgrep -P $$ -x timeout); k=$(kids $t); kill -STOP $k; echo "PAUSED $(date +%s) edge=$e junction=$j mem=$m"
       while sleep 2; do sensors && ! over $RESUME && break; done

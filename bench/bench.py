@@ -70,7 +70,7 @@ def wait_quiet(limit, max_wait):
         if o <= limit:
             return o
         if time.time() - t0 > max_wait:
-            print(f"  not quiet after {max_wait} s: {o:.1f} cores busy, measuring anyway", flush=True)
+            if max_wait > 5: print(f"  not quiet after {max_wait} s: {o:.1f} cores busy, measuring anyway", flush=True)
             return o
         time.sleep(5)
 

@@ -44,17 +44,20 @@ def main():
     ap.add_argument("--tag", required=True); ap.add_argument("--env", action="append", default=[])
     ap.add_argument("--depths", default="4096,32768,65536,120000"); ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--tests", default="gen,prompt"); ap.add_argument("--gen", type=int, default=128); ap.add_argument("--new", type=int, default=2048)
-    ap.add_argument("--save"); ap.add_argument("--load"); ap.add_argument("--port", type=int, default=8911); ap.add_argument("--max-wait", type=float, default=4)
+    ap.add_argument("--save"); ap.add_argument("--load"); ap.add_argument("--port", type=int, default=8911); ap.add_argument("--max-wait", type=float, default=90); ap.add_argument("--max-other", type=float, default=5); ap.add_argument("--tries", type=int, default=4)
     ap.add_argument("--text", default="bench/data/deep.txt"); ap.add_argument("--hook", help="command run during the last generation of a depth")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
     a = ap.parse_args(); cmd = a.cmd[1:] if a.cmd[0] == "--" else a.cmd
-    os.makedirs(SLOTS, exist_ok=True)
+    os.makedirs(SLOTS, exist_ok=True); signal.signal(signal.SIGTERM, lambda *x: sys.exit(1))
     binary = next(c for c in cmd if c.endswith("llama-server")); src = os.path.dirname(os.path.abspath(binary)).split("/build")[0]
     git = lambda *x: subprocess.run(["git", "-C", src, *x], capture_output=True, text=True).stdout.strip()
     commit = git("rev-parse", "--short=9", "HEAD") + ("-dirty" if git("status", "--porcelain", "--untracked-files=no", "ggml", "src", "common", "tools") else "")
     full = cmd + ["--host", "127.0.0.1", "--port", str(a.port), "--slot-save-path", SLOTS + "/"]
     log = open(os.path.join(ROOT, "logs", f"server-{a.tag}.log"), "w"); log.write(" ".join(a.env) + " " + shlex.join(full) + "\n"); log.flush()
-    t0 = time.time(); srv = subprocess.Popen(full, stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **dict(e.split("=", 1) for e in a.env)))
+    try:
+        http(a.port, "/health", timeout=2); raise SystemExit(f"a server already answers on port {a.port}")
+    except (urllib.error.URLError, OSError): pass
+    t0 = time.time(); srv = subprocess.Popen(full, stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **dict(e.split("=", 1) for e in a.env)), start_new_session=True)
     def ask(tokens, n, **kw):
         return http(a.port, "/completion", dict(prompt=tokens, n_predict=n, temperature=0, seed=1, cache_prompt=True, ignore_eos=True, id_slot=0, **kw), 7200)
     try:
@@ -78,8 +81,13 @@ def main():
                 wr = csv.DictWriter(f, FIELDS); new and wr.writeheader(); wr.writerow(row)
             return row
         def timed(depth, test, run, tokens, n):
-            cool_down(); wait_quiet(2.0, a.max_wait); w0, b0, p0 = time.time(), busy_ticks(), proc_ticks(srv.pid); c = Clocks(); c.start()
-            res = ask(tokens, n); return record(depth, test, run, res, c.stop(), w0, b0, p0)
+            # a run that other programs disturbed is kept in the CSV and repeated
+            for attempt in range(1 if test == "fill" else a.tries):
+                cool_down(); wait_quiet(4.0, a.max_wait); w0, b0, p0 = time.time(), busy_ticks(), proc_ticks(srv.pid); c = Clocks(); c.start()
+                res = ask(tokens, n); r = record(depth, test, run, res, c.stop(), w0, b0, p0)
+                if r["other_cores"] <= a.max_other: break
+                print(f"    disturbed: {r['other_cores']} other cores, {r['gen_tps'] if test == 'gen' else r['prompt_tps']} tok/s", flush=True)
+            return r
         if a.load:
             t = time.time(); r = http(a.port, "/slots/0?action=restore", dict(filename=a.load)); print(f"  slot loaded: {r.get('n_restored')} tokens in {time.time()-t:.1f} s", flush=True)
         for depth in map(int, a.depths.split(",")):
@@ -102,9 +110,12 @@ def main():
         if a.save:
             ask(text[:depth], 1); t = time.time(); r = http(a.port, "/slots/0?action=save", dict(filename=a.save)); print(f"  slot saved: {r.get('n_saved')} tokens, {r.get('n_written',0)/2**20:.0f} MiB in {time.time()-t:.1f} s", flush=True)
     finally:
-        srv.send_signal(signal.SIGINT)
+        # the whole group, with a wrapper like perf or strace
+        os.killpg(srv.pid, signal.SIGINT)
         try: srv.wait(90)
-        except subprocess.TimeoutExpired: srv.kill()
+        except subprocess.TimeoutExpired: pass
+        try: os.killpg(srv.pid, signal.SIGKILL)
+        except ProcessLookupError: pass
     return 0
 
 
