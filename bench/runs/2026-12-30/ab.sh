@@ -1,2 +1,4 @@
-cd /home/armol/projektai/Neptune   # usage: ab.sh <n> : alternating generation runs at 120K, early route off/on
-for i in $(seq $1); do for e in 0 1; do rm -f logs/ab-er$e.log; TMO=600 bench/drun.sh ab-er$e wt/c128 --load next-120k --depths 120000 --runs 3 --tests gen LLAMA_NEMOCHONK_EARLY_ROUTE=$e -- ; grep -hE ' gen |exited|FAULT' logs/ab-er$e.log | sed "s/^/route=$e/"; done; done
+cd /home/armol/projektai/Neptune
+for r in 1 2 3 4; do for t in old:wt/c128 new:wt/bin-serve; do n=ab-${t%%:*}; rm -f logs/$n.log
+UB=2048 MIB=1634 SHARE=0.85 TMO=300 bench/drun.sh $n ${t#*:} --load next-120k --depths 120000 --runs 5 --tests gen --gen 96 LLAMA_MOE_CACHE_STREAM=256 LLAMA_NEMOCHONK_ATTN_CHUNK=512 > /dev/null 2>&1
+echo "$n $(grep ' gen ' logs/$n.log | cut -c1-60)"; done; done

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Best measured configuration for Mistral 5 Nano on this PC, 128K context, one slot. usage: bench/serve.sh [--no-ngram] [extra llama-server arguments]
-# --no-ngram turns off the n-gram drafts. They make repeated code faster (27 -> 35 tok/s at 120K), other text can get slower (29 -> 26).
+# --no-ngram turns off the n-gram drafts. They make repeated code faster (28 -> 41 tok/s at 120K), other text can get slower (29 -> 27).
 # Needs about 100 GB of free RAM and almost all VRAM of the Vega (stop polystrata-qwen4.service first). Starts in about 40 s.
 # Conversations are kept in ~/.cache/neptune: after a restart they continue without reading everything again.
 # It runs the frozen copy wt/bin-serve (made by bench/freeze.sh . serve). NEPTUNE_TREE=. runs the build of the main folder instead.

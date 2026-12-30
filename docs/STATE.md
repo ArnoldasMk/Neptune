@@ -1,7 +1,8 @@
 # State (read this first after a restart)
 
 Second overnight run, 30 December 2026. New hard requirement: 128K context. Target of the user: 30 tok/s generation at 120K.
-Work is on branch `phase5-128k` (worktree `wt/c128`), scripts and docs on branch `bench-2` (main folder). Nothing pushed, nothing merged.
+Everything is merged into `neptune` (main folder) and tagged `neptune-128k-v1`. Nothing pushed. `wt/stock` is llama.cpp b13638 without changes,
+`wt/bin-serve` the frozen build that `bench/serve.sh` and the benchmarks use. The user ended the optimising: about 28 tok/s is accepted.
 
 ## Done
 
@@ -15,8 +16,9 @@ Work is on branch `phase5-128k` (worktree `wt/c128`), scripts and docs on branch
 
 ## Open
 
-- Nothing is running. `docs/MORNING.md` has the results and the decisions the user has to make (merge, 30 tok/s, n-gram drafts)
+- Nothing is running. The user wants to repeat the benchmarks after the RAM is fixed: section 6 of `docs/MORNING.md`
 - PolyStrata is dropped by the user, do not test it again
+- `/mnt/SamsungSSD` is failing: do not read, write or test it
 
 ## Traps
 

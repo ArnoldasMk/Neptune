@@ -9,3 +9,6 @@
 12:57 sk-best |  120000 gen 9.36 tok/s min 9.15 max 9.57 n=2 new 4 kept 120000 other 2.3 | 120000 prompt 111.97 tok/s min 111.65 max 112.28 n=2 new 2048 kept 120000 other 2.2 |
 12:59 sk-ours |  120000 gen 24.55 tok/s min 20.48 max 28.61 n=2 new 4 kept 120000 other 2.1 | 120000 prompt 252.71 tok/s min 251.94 max 253.48 n=2 new 2048 kept 120000 other 2.5 |
 ALLDONE
+16:46 sk-best |  120000 gen 9.51 tok/s min 9.29 max 9.72 n=2 new 4 kept 120000 other 3.4 | 120000 prompt 111.51 tok/s min 111.17 max 111.85 n=2 new 2048 kept 120000 other 3.2 |
+16:48 sk-ours |  120000 gen 23.97 tok/s min 20.20 max 27.74 n=2 new 4 kept 120000 other 2.8 | 120000 prompt 250.77 tok/s min 249.94 max 251.60 n=2 new 2048 kept 120000 other 2.6 |
+17:15 sk-brief |  120000 gen 6.48 tok/s min 6.39 max 6.57 n=2 new 4 kept 120000 other 1.9 | 120000 prompt 30.39 tok/s min 29.31 max 31.47 n=2 new 1024 kept 120000 other 2.5 |

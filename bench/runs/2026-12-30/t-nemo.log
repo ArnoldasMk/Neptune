@@ -1,0 +1,15 @@
+### 2026-12-30 16:20:05 build/bin/test-nemochonk-ops
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX Vega (RADV VEGA10) (radv) | uma: 0 | rebar: 0 | fp16: 1 | bf16: 0 | fp8: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
+ggml_vulkan: codegen: on (shaderc)
+Vulkan0: gdp_step, output, 40 tokens              nmse 4.54e-14: OK
+Vulkan0: gdp_step, convolution state              nmse 0.00e+00: OK
+Vulkan0: gdp_step, matrix state                   nmse 2.25e-14: OK
+Vulkan0: hc_read, tokens 1                        nmse 2.39e-15: OK
+Vulkan0: hc_write, tokens 1                       nmse 1.97e-15: OK
+Vulkan0: hc_read, tokens 2                        nmse 2.22e-15: OK
+Vulkan0: hc_write, tokens 2                       nmse 2.16e-15: OK
+Vulkan0: hc_read, tokens 33                       nmse 3.59e-15: OK
+Vulkan0: hc_write, tokens 33                      nmse 2.14e-15: OK
+0 of 9 failed
+### exit 0 2026-12-30 16:20:07

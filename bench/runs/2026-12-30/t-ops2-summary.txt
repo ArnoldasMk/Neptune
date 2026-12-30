@@ -1,0 +1,4 @@
+# test-backend-ops -b Vulkan0 on the merge 6794c06f4, operations that the changes touch
+### 2026-12-30 16:20:07 build/bin/test-backend-ops test -b Vulkan0 -o MUL_MAT,MUL_MAT_ID,TOP_K,TOP_K_MASK,LIGHTNING_INDEXER,GET_ROWS,SET_ROWS,ARGSORT,SOFT_MAX,FLASH_ATTN_EXT,DSV4.*
+  13949/13949 tests passed
+### exit 0 2026-12-30 16:31:51

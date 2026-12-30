@@ -1,0 +1,14 @@
+### 2026-12-30 17:07:46 bench/ngram.py
+== bench/serve.sh --no-ngram
+ready after 32 s
+edit at 121780 tokens: 27.7 tok/s, drafts 0 of 0 accepted
+text at 122000 tokens: 29.0 tok/s, drafts 0 of 0 accepted
+edit at 121780 tokens: 27.7 tok/s, drafts 0 of 0 accepted
+text at 122000 tokens: 28.9 tok/s, drafts 0 of 0 accepted
+== bench/serve.sh
+ready after 32 s
+edit at 121780 tokens: 31.5 tok/s, drafts 153 of 153 accepted
+text at 122000 tokens: 22.0 tok/s, drafts 19 of 35 accepted
+edit at 121780 tokens: 41.2 tok/s, drafts 153 of 153 accepted
+text at 122000 tokens: 26.7 tok/s, drafts 19 of 35 accepted
+### exit 0 2026-12-30 17:10:33
