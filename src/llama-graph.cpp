@@ -3290,7 +3290,7 @@ ggml_tensor * llm_graph_context::build_pos_bias(ggml_tensor * pos_bucket, ggml_t
 }
 
 // sort top_k cells ascending for deterministic attention summation order
-static ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * top_k, int64_t n_tokens) {
+ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * top_k, int64_t n_tokens) {
     const int64_t n_top = top_k->ne[0];
 
     ggml_tensor * rows  = ggml_reshape_2d(ctx, top_k, n_top, n_tokens);
@@ -3681,6 +3681,13 @@ static void build_attn_scale_kv_inputs(
     }
 }
 
+// LLAMA_TOP_K_ROWS_MIN_KV=N: ubatches of any size read only the selected rows of a cache of at least N cells
+static int64_t top_k_rows_min_kv() {
+    static const char * env = getenv("LLAMA_TOP_K_ROWS_MIN_KV");
+    static const int64_t n = env != nullptr ? atoll(env) : INT64_MAX;
+    return n > 0 ? n : INT64_MAX;
+}
+
 ggml_tensor * llm_graph_context::build_attn(
         llm_graph_input_attn_kv * inp,
         ggml_tensor * wo,
@@ -3752,7 +3759,9 @@ ggml_tensor * llm_graph_context::build_attn(
             static const char * env_rows = getenv("LLAMA_TOP_K_ROWS");
             const bool top_k_rows =
                 cparams.flash_attn && !gather_host_kv && (env_rows == nullptr || atoi(env_rows) != 0) &&
-                k->ne[3] == 1 && kv_rows == nullptr && mask->ne[0] == k->ne[2] && mask->ne[1] == n_tokens && 2*n_top*n_tokens < k->ne[2];
+                k->ne[3] == 1 && kv_rows == nullptr && mask->ne[0] == k->ne[2] && mask->ne[1] == n_tokens &&
+                // each token reads its own rows: with many tokens the scan is shared, but it still gets slower with the size of the cache
+                (2*n_top*n_tokens < k->ne[2] || k->ne[2] >= top_k_rows_min_kv());
 
             if (gather_host_kv || top_k_rows) {
                 kv_rows = build_rows_in_cell_order(ctx0, top_k, n_tokens);

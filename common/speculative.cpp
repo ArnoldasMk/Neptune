@@ -2131,6 +2131,31 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         backend_chains.clear();
     }
 
+    // Generation with one sequence: the rows of the last verified batch wait for the next draft, so that the draft context decodes once
+    // per step and not twice. LLAMA_MTP_DEFER=0 decodes them at once.
+    struct {
+        std::vector<llama_token> ids;
+        std::vector<llama_pos>   pos;
+        std::vector<float>       h;
+        void clear() { ids.clear(); pos.clear(); h.clear(); }
+    } deferred;
+
+    bool can_defer(const common_batch & batch_in) const {
+        static const char * env = getenv("LLAMA_MTP_DEFER");
+        return (env == nullptr || atoi(env) != 0) && n_seq == 1 && !is_mem_shared && !chain_heads && batch_in.size() <= 4 &&
+            std::all_of(batch_in.tokens.begin(), batch_in.tokens.end(), [](const common_batch::token & t) { return t.id != LLAMA_TOKEN_NULL && t.output; });
+    }
+
+    // adds the deferred rows to batch if they continue the draft context, the draft context can have been cut or cleared since
+    void add_deferred() {
+        if (!deferred.ids.empty() && llama_memory_seq_pos_max(llama_get_memory(params.ctx_dft), 0) == deferred.pos[0] - 1) {
+            for (size_t k = 0; k < deferred.ids.size(); ++k) {
+                const int32_t idx = batch.add(deferred.ids[k], deferred.pos[k], 0, false);
+                batch.set_embd_state(idx, { deferred.h.data() + k*n_embd, 1, (size_t) n_embd });
+            }
+        }
+    }
+
     void begin(llama_seq_id seq_id, const llama_tokens & prompt) override {
         // reset here rather than per round, or two identical requests differ
         common_sampler_reset(smpls[seq_id].get());
@@ -2183,8 +2208,37 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
 
         const size_t row_bytes = (size_t) n_embd * sizeof(float);
 
+        if (!deferred.ids.empty()) {
+            // no draft took them
+            batch.clear();
+            add_deferred();
+            const int32_t rc = batch.size() > 0 ? llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get()) : 0;
+            deferred.clear();
+            if (rc != 0) {
+                SPC_ERR("llama_process(ctx_dft) of the deferred rows failed rc=%d\n", (int) rc);
+                return false;
+            }
+        }
+
+        const bool defer = can_defer(batch_in);
+        if (defer) {
+            deferred.h = pending_h[0];
+            deferred.h.resize((size_t) n_tokens*n_embd);
+            if (n_tokens > 1) {
+                if (dev_rows) {
+                    llama_get_embeddings_nextn_rows(ctx_tgt, 0, n_tokens - 1, deferred.h.data() + n_embd);
+                } else {
+                    std::memcpy(deferred.h.data() + n_embd, llama_get_embeddings_nextn(ctx_tgt), (n_tokens - 1)*row_bytes);
+                }
+            }
+            for (const auto & t : batch_in.tokens) {
+                deferred.ids.push_back(t.id);
+                deferred.pos.push_back(t.pos[0]);
+            }
+        }
+
         // if kv is shared with target (e.g Gemma4), then we can skip this catch-up decode
-        if (!is_mem_shared) {
+        if (!is_mem_shared && !defer) {
             batch.clear();
 
             // pair each token with the tgt embedding shifted right by one position, and
@@ -2332,6 +2386,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 common_sampler_reset(smpls[seq_id].get());
             }
 
+            // the rows of the last verified batch come first
+            if (!deferred.ids.empty() && deferred.pos.back() + 1 == dp.pos0) {
+                add_deferred();
+            }
+
             const int32_t idx = batch.add(dp.id_last, dp.pos0, seq_id, true);
             batch.set_embd_state(idx, { pending_h[seq_id].data(), 1, (size_t) n_embd });
 
@@ -2366,6 +2425,8 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
                 SPC_ERR("llama_process[%d] returned %d\n", i, ret);
                 break;
             }
+
+            deferred.clear();
 
             // rebuild the batch for the next step: the growing-KV paths re-add only the
             // new token (the KV already holds the prefix), while chained heads re-add the
@@ -2468,6 +2529,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
     void accept(llama_seq_id seq_id, uint16_t n_accepted, bool /*is_other*/) override {
         if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
             return;
+        }
+
+        // the rejected tokens are not part of the context
+        if (deferred.ids.size() > (size_t) n_accepted + 1) {
+            deferred.ids.resize(n_accepted + 1);
+            deferred.pos.resize(n_accepted + 1);
         }
 
         const int32_t n_rows = verify_h_rows[seq_id];

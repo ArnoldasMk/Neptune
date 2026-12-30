@@ -1134,6 +1134,9 @@ struct llm_graph_amax_src1 {
     ggml_tensor * scale_s; // scale to undo on the matmul result, or nullptr
 };
 
+// the cells [n_top, n_tokens] of a ggml_top_k in ascending order
+ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * top_k, int64_t n_tokens);
+
 struct llm_graph_context {
     const llama_model & model;
 

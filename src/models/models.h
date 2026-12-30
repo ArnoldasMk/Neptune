@@ -1786,6 +1786,8 @@ struct llama_model_nemochonk : public llama_model_base {
         ggml_tensor * build_shared(ggml_tensor * x, int il);
         ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * latent, int il);
         // the cells picked by the indexer, nullptr while the whole cache fits in top_k
+        ggml_tensor * mask_dev = nullptr;
+        std::pair<ggml_tensor *, ggml_tensor *> build_indexer_query(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_indexer_top_k(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
         ggml_tensor * build_fused(const char * id, int64_t ne0, int64_t ne1, ggml_tensor ** args, int n_args, const ggml_tensor * w) const;
