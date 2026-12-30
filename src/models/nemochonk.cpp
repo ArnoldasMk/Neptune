@@ -271,6 +271,8 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
         streams = ggml_add(ctx0, build_lora_mm(mix, streams), build_lora_mm(w, u));
     };
 
+    build_mask_dev(inp);
+
     for (int il = 0; il < n_layer; ++il) {
         const auto & l = model.layers[il];
         auto * cur      = read(l.hc_attn_read, l.attn_norm, il);
@@ -348,6 +350,30 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
     return build_norm(cur, l.nextn.shared_head_norm, nullptr, LLM_NORM_RMS, il);
 }
 
+// LLAMA_NEMOCHONK_ATTN_CHUNK=N: large ubatches read the cache in chunks of N tokens. The scores of all tokens and cells are the largest
+// tensor of the graph. Each token reads only the cells that the indexer selects, not the whole cache.
+void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * inp) {
+    static const char * env = getenv("LLAMA_NEMOCHONK_ATTN_CHUNK");
+    attn_chunk = env != nullptr ? atoll(env) : 0;
+    if (attn_chunk <= 0 || n_tokens <= attn_chunk || !cparams.flash_attn || !loras->empty() || inp->get_attn()->self_attn_mask.rows != nullptr ||
+            inp->get_attn()->self_attn_mask.raw->type != GGML_TYPE_F16 || inp->mctx->get_attn()->get_n_kv() <= 4*hparams.indexer_top_k) {
+        return;
+    }
+    for (int il = 0; il < n_layer; ++il) {
+        if (!hparams.is_recr(il)) {
+            const auto * mctx = inp->mctx->get_attn();
+            if (mctx->get_k(ctx0, il)->ne[3] != 1 || mctx->get_k_scale(il) != nullptr || mctx->get_v_scale(il) != nullptr) {
+                return;
+            }
+        }
+    }
+    // the scheduler copies each view of an input to the device, so take the views of one copy
+    // at the start of the graph, where no other large tensor is in use
+    mask_dev = ggml_cont(ctx0, inp->get_attn()->self_attn_mask.raw);
+    cb(mask_dev, "attn_mask_dev", -1);
+    ggml_build_forward_expand(gf, mask_dev);
+}
+
 ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {
     const auto & l = model.layers[il];
     auto * q = ggml_reshape_3d(ctx0, build_lora_mm(l.wq, x), n_embd_head_k, n_head, n_tokens);
@@ -355,17 +381,11 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
     auto * v = ggml_reshape_3d(ctx0, build_lora_mm(l.wv, x), n_embd_head_v, hparams.n_head_kv(il), n_tokens);
     const float kq_scale = 1.0f/sqrtf(n_embd_head_k);
 
-    // LLAMA_NEMOCHONK_ATTN_CHUNK=N: large ubatches read the cache in chunks of N tokens. The scores of all tokens and cells are the largest
-    // tensor of the graph. Each token reads only the cells that the indexer selects, not the whole cache.
-    static const char * env_chunk = getenv("LLAMA_NEMOCHONK_ATTN_CHUNK");
-    static const int64_t chunk = env_chunk != nullptr ? atoll(env_chunk) : 0;
     auto * attn = inp->get_attn();
-    const auto * mctx_attn = inp->mctx->get_attn();
-    const auto * mctx_idx  = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx)->get_idx();
-    auto * mask = attn->self_attn_mask.raw;
-    if (chunk > 0 && n_tokens > chunk && cparams.flash_attn && loras->empty() && attn->self_attn_mask.rows == nullptr &&
-            mask->type == GGML_TYPE_F16 && mctx_attn->get_k(ctx0, il)->ne[3] == 1 && mctx_attn->get_k_scale(il) == nullptr && mctx_attn->get_v_scale(il) == nullptr &&
-            mctx_attn->get_n_kv() > 4*hparams.indexer_top_k) {
+    if (mask_dev != nullptr) {
+        // the tokens in chunks, see build_mask_dev
+        const auto * mctx_attn = inp->mctx->get_attn();
+        const auto * mctx_idx  = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx)->get_idx();
         // as in build_attn
         if (attn->self_k_rot[il]) {
             q = llama_mul_mat_hadamard(ctx0, q, attn->self_k_rot[il]);
@@ -379,15 +399,9 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
         ggml_build_forward_expand(gf, mctx_attn->cpy_v(ctx0, v, attn->get_v_idxs(), il));
         const auto idx = build_indexer_query(inp, x, il);
         auto * keys = mctx_idx->get_k(ctx0, il);
-        if (mask_dev == nullptr) {
-            // the scheduler copies each view of an input to the device, so take the views of one copy
-            mask_dev = ggml_cont(ctx0, mask);
-            cb(mask_dev, "attn_mask_dev", -1);
-            ggml_build_forward_expand(gf, mask_dev);
-        }
         ggml_tensor * out = nullptr;
-        for (int64_t i = 0; i < n_tokens; i += chunk) {
-            const int64_t n = std::min(chunk, n_tokens - i);
+        for (int64_t i = 0; i < n_tokens; i += attn_chunk) {
+            const int64_t n = std::min(attn_chunk, n_tokens - i);
             auto rows_of = [&](ggml_tensor * t, int dim) {
                 return dim == 1 ? ggml_view_2d(ctx0, t, t->ne[0], n, t->nb[1], i*t->nb[1]) : ggml_view_3d(ctx0, t, t->ne[0], t->ne[1], n, t->nb[1], t->nb[2], i*t->nb[2]);
             };

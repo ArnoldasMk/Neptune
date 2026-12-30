@@ -445,6 +445,13 @@ static size_t ggml_vbuffer_size(struct vbuffer * buf) {
     return size;
 }
 
+static bool ggml_gallocr_keep_chunks(void);
+
+// graphs of other shapes pack their tensors a little differently: some room avoids that a large chunk is replaced for a few MiB
+static size_t ggml_vbuffer_chunk_room(size_t size) {
+    return ggml_gallocr_keep_chunks() && size >= 256*1024*1024 ? size + size/16 : size;
+}
+
 // with min_sizes, every chunk n is at least min_sizes[n] bytes
 static struct vbuffer * ggml_vbuffer_alloc(ggml_backend_buffer_type_t buft, const struct ggml_dyn_tallocr * talloc, const size_t * min_sizes, enum ggml_backend_buffer_usage usage) {
     struct vbuffer * buf = (struct vbuffer *)calloc(1, sizeof(struct vbuffer));
@@ -460,7 +467,7 @@ static struct vbuffer * ggml_vbuffer_alloc(ggml_backend_buffer_type_t buft, cons
         if (n >= talloc->n_chunks && chunk_size == 0) {
             break;
         }
-        buf->chunks[n] = ggml_backend_buft_alloc_buffer(buft, chunk_size);
+        buf->chunks[n] = ggml_backend_buft_alloc_buffer(buft, ggml_vbuffer_chunk_room(chunk_size));
         if (buf->chunks[n] == NULL) {
             ggml_vbuffer_free(buf);
             return NULL;
@@ -481,7 +488,7 @@ static bool ggml_vbuffer_grow(struct vbuffer * buf, ggml_backend_buffer_type_t b
     }
     for (int n = 0; n < talloc->n_chunks; n++) {
         if (buf->chunks[n] == NULL) {
-            buf->chunks[n] = ggml_backend_buft_alloc_buffer(buft, talloc->chunks[n]->max_size);
+            buf->chunks[n] = ggml_backend_buft_alloc_buffer(buft, ggml_vbuffer_chunk_room(talloc->chunks[n]->max_size));
             if (buf->chunks[n] == NULL) {
                 return false;
             }
