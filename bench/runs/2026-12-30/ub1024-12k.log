@@ -1,0 +1,6 @@
+### 2026-12-29 08:49:48 python3 bench/bench.py --tag ub1024-12k --tests 12k --runs 3 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 1024 -lm none --moe-cache-mib 1024
+ub1024-12k: commit 376295cd9-dirty, ready after 46 s, VRAM 6978 MiB, model pages -, anon N0=0.1 N2=0.1
+  not quiet after 60 s: 8.6 cores busy, measuring anyway
+  not quiet after 60 s: 9.2 cores busy, measuring anyway
+  12k  prompt_tps median   169.07  min   136.47  max   169.76  n=3  other cores 8.7  sha 071334 cb0495 32dbd8
+### exit 0 2026-12-29 08:57:43

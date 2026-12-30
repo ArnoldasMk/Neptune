@@ -1,0 +1,7 @@
+### 2026-12-29 11:59:04 python3 bench/bench.py --tag tv-next-2 --tests 4k --runs 3 --max-wait 5 --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75
+tv-next-2: commit c4fa5b64f, ready after 45 s, VRAM 7754 MiB, model pages -, anon N0=18.5 N2=26.4
+  not quiet after 5.0 s: 3.0 cores busy, measuring anyway
+  not quiet after 5.0 s: 5.5 cores busy, measuring anyway
+  not quiet after 5.0 s: 8.9 cores busy, measuring anyway
+  4k   prompt_tps median   168.46  min   108.53  max   169.17  n=3  other cores 8.7  sha 490263 1faf8a 430f46
+### exit 0 2026-12-29 12:02:01

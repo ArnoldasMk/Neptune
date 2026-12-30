@@ -1,0 +1,15 @@
+strata-poly: STRATA_POLY_TRIM_STACK: cuobjdump absent at build time; keeping GPU stack limit 1024 B/thread
+strata-poly: post-cache VRAM audit: +48 MiB (graphs=48 MiB) -> effective reserve 304 MiB
+strata-poly: STRATA_POLY_TRIM_STACK: PCIe H2D probe 14.2 GB/s -> expert swaps 18 (base 64)
+strata-poly: the 13789 experts outside VRAM in 43.2 GiB of pinned memory in 10.0 s
+strata-poly: loaded in 14.2 s; 547 of 14336 routed experts in VRAM (1.7 GiB), 24 CPU threads
+strata-poly: XGrammar constrained decoding ready (vocab=262144, stop_ids=1)
+strata-poly: ready for requests (context 131072); an engine that waits for one uses no CPU
+strata serve: prompt 120000 tokens = 0 reused + 120000 read in 1681988 ms (71.3 tok/s), 1 generated in 0 ms (3218.3 tok/s)
+strata serve: prompt 122048 tokens = 120000 reused + 2048 read in 28955 ms (70.7 tok/s), 96 generated in 4195 ms (22.9 tok/s)
+strata serve: prompt 124096 tokens = 122047 reused + 2049 read in 29109 ms (70.4 tok/s), 96 generated in 4362 ms (22.0 tok/s)
+strata serve: prompt 126144 tokens = 124095 reused + 2049 read in 28984 ms (70.7 tok/s), 96 generated in 4361 ms (22.0 tok/s)
+strata-poly: the engine's input closed without a QUIT (the server ended, or was ended); the engine ends
+strata-poly: 366142 of 492288 prompt tokens were not read again (74.4%); 0 conversations parked in 0 MiB, 0 pushed out; 268 MiB of VRAM free at the end
+strata-poly: the engine ends (exit code 0)
+strata-poly: async swap ranker: 288 hits, 1 misses

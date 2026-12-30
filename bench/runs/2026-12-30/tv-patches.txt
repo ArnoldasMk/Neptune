@@ -1,0 +1,28 @@
+### 0001-vulkan-use-the-attention-mask-pre-pass-on-GCN-without-fp16.patch
+     bool use_mask_opt = mask && !use_sparse && (nem1 >= 32 || use_kv_rows) && (gqa_ratio == 1 || neq1 <= tuning_params.block_rows)
+### 0002-vulkan-unpack-16-Q3_K-weights-per-invocation-in-matmul.patch
+     (MmTypeA == GGML_TYPE_Q1_0 || MmTypeA == GGML_TYPE_Q4_0 ||                              \
+      MmTypeA == GGML_TYPE_Q4_1 || MmTypeA == GGML_TYPE_Q5_1) ? 8u :                         \
+     (MmTypeA == GGML_TYPE_Q2_0 || MmTypeA == GGML_TYPE_Q5_0 || MmTypeA == GGML_TYPE_Q8_0 || \
+### 0003-vulkan-spread-matmul-rows-over-invocations-to-avoid-shared-m.patch
+                 #if defined(DATA_A_F32) || defined(DATA_A_F16)
+### 0004-vulkan-128x64-matmul-tile-with-four-subgroups-on-GCN-without.patch
+### 0005-vulkan-use-the-attention-mask-pre-pass-on-GCN-with-RADV.patch
+     bool use_mask_opt = mask && !use_sparse && (nem1 >= 32 || use_kv_rows) && (gqa_ratio == 1 || neq1 <= tuning_params.block_rows)
+### 0006-vulkan-matmul-style-prefill-flash-attention-for-GCN-with-fp1.patch
+                      (params.flip_direct ? 128 : 0) |
+                      (params.flip_no_prefetch ? 2048 : 0) |
+                      (use_kv_rows       ? 512 : 0) |
+     bool use_mask_opt = mask && !use_sparse && (nem1 >= 32 || use_kv_rows) && (gqa_ratio == 1 || neq1 <= tuning_params.block_rows)
+                         && (ctx->device->architecture != vk_device_architecture::AMD_GCN || !ctx->device->fp16 ||
+                             ctx->device->driver_id == vk::DriverId::eMesaRadv || HSK > 256 || HSV > 256);
+### 0007-vulkan-large-matmul-tile-for-Q3_K-and-Q4_K-on-GCN-with-fp16.patch
+### 0008-vulkan-fold-the-MoE-routing-weights-into-the-tiled-MUL_MAT_I.patch
+### 0009-vulkan-matmul-style-prefill-flash-attention-for-256-wide-hea.patch
+### 0010-vulkan-K-splits-that-fill-the-card-for-dense-matmuls-on-GCN-.patch
+### 0011-vulkan-four-rows-a-thread-in-decode-flash-attention-on-GCN-w.patch
+             fold_pays = neq1 > tuning_params.block_rows ||
+### 0012-vulkan-read-a-q8_0-cache-directly-in-the-matmul-style-flash-.patch
+                                 ((dequant_cache || (((k_quant && v_quant) || kv_raw_strided) && neq1 >= 64)) &&
+### 0013-vulkan-pack-Q-with-K-and-V-for-the-matmul-style-flash-attent.patch
+### 0014-vulkan-size-the-jobs-of-a-large-graph-that-follows-small-one.patch

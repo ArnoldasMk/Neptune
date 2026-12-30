@@ -1,0 +1,16 @@
+### 2026-12-30 09:53:17 python3 bench/deep.py --tag full --depths 4096,32768,65536,120000 --runs 3 --new 3072 --gen 128 --save c128-120k --env LLAMA_MOE_CACHE_STREAM=256 --env LLAMA_NEMOCHONK_ATTN_CHUNK=512 --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 --env GGML_VK_HOST_CALL_EVENTS=2 --env GGML_ALLOC_KEEP_CHUNKS=1 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/c128/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 1536 --moe-cache-mib 1634 --moe-cache-cpu-share 0.85 -lv 5
+full: commit 26c2fc588, ready after 32 s, VRAM 7882 MiB
+    4096 fill      216.9 tok/s for 4096 new tokens (0 kept), junction max 75 C, paused 0 s
+    4096 gen       27.83 tok/s  min 21.83 max 28.27 n=3  new 4 kept 4096  sclk 1255 mclk 795 busy 87% 144 W  max 75 C  other 2.1  sha a015 53ba 6e93
+    4096 prompt   265.23 tok/s  min 263.42 max 267.30 n=3  new 3072 kept 4096  sclk 1324 mclk 465 busy 98% 161 W  max 83 C  other 2.3  sha 9f0a b858 1e4e
+   32768 fill      207.4 tok/s for 28672 new tokens (4096 kept), junction max 87 C, paused 8 s
+   32768 gen       27.73 tok/s  min 27.35 max 28.06 n=3  new 4 kept 32768  sclk 1323 mclk 798 busy 92% 154 W  max 83 C  other 2.5  sha eb4b b731 b93d
+   32768 prompt   259.82 tok/s  min 258.70 max 263.42 n=3  new 3072 kept 32768  sclk 1321 mclk 457 busy 98% 161 W  max 85 C  other 2.6  sha 516b 7392 42a0
+   65536 fill      191.5 tok/s for 32768 new tokens (32768 kept), junction max 87 C, paused 16 s
+   65536 gen       27.82 tok/s  min 27.49 max 27.83 n=3  new 4 kept 65536  sclk 1308 mclk 795 busy 91% 154 W  max 82 C  other 2.4  sha 3c04 2361 015b
+   65536 prompt   250.55 tok/s  min 247.01 max 252.59 n=3  new 3072 kept 65536  sclk 1312 mclk 476 busy 97% 159 W  max 84 C  other 2.4  sha 4ae5 3646 2eaa
+  120000 fill      139.2 tok/s for 54464 new tokens (65536 kept), junction max 88 C, paused 44 s
+  120000 gen       24.50 tok/s  min 24.24 max 25.10 n=3  new 4 kept 120000  sclk 1340 mclk 800 busy 90% 149 W  max 82 C  other 2.2  sha 92df a034 a9f0
+  120000 prompt    94.64 tok/s  min 94.57 max 94.77 n=3  new 3072 kept 120000  sclk 1507 mclk 779 busy 99% 147 W  max 87 C  other 2.3  sha c7d8 4556 efdb
+  slot saved: 120000 tokens, 1005 MiB in 0.4 s
+### exit 0 2026-12-30 10:12:17

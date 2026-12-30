@@ -1,0 +1,334 @@
+### 2026-12-29 18:50:25 wt/c128/build/bin/test-backend-ops test -b Vulkan0 -o LIGHTNING_INDEXER
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX Vega (RADV VEGA10) (radv) | uma: 0 | rebar: 0 | fp16: 1 | bf16: 0 | fp8: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
+ggml_vulkan: codegen: on (shaderc)
+Testing 2 devices
+
+Backend 1/2: Vulkan0
+  Device description: AMD Radeon RX Vega (RADV VEGA10)
+  Device memory: 8192 MB (8151 MB free)
+
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=1,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=1,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=1,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=1,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=256,nb=512,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=16,kv=256,nb=512,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=32,kv=256,nb=512,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=1,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=4,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=f8_e4m3): not supported [Vulkan0] 
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=256,nb=512,ns=4,nm=1,type_K=iq4_nl): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=1,nb=32,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=7,nb=32,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=8,nb=32,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=63,nb=32,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=64,nb=32,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=q8_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=q5_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=q5_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=q4_1): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=64,kv=65,nb=32,ns=4,nm=1,type_K=q4_0): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=1,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=1,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=7,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=7,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=8,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=8,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=33,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=33,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=129,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=255,nb=129,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=1,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=1,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=7,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=7,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=8,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=8,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=33,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=33,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=129,ns=1,nm=1,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=129,ns=2,nm=2,type_K=f32): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=1000,nb=33,ns=2,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=33,ns=1,nm=1,type_K=f16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=1000,nb=33,ns=2,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=4097,nb=33,ns=1,nm=1,type_K=bf16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=65,nb=1,ns=2,nm=1,type_K=f32,pad=16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=65,nb=33,ns=2,nm=1,type_K=f32,pad=16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=65,nb=33,ns=2,nm=1,type_K=f16,pad=16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=65,nb=33,ns=2,nm=1,type_K=bf16,pad=16): [1;32mOK[0m
+  LIGHTNING_INDEXER(hsk=128,nh=4,kv=65,nb=33,ns=2,nm=1,type_K=f32,pad=1): [1;32mOK[0m
+  293/293 tests passed
+  Backend Vulkan0: [1;32mOK[0m
+Backend 2/2: CPU
+  Skipping
+2/2 backends passed
+[1;32mOK[0m
+### exit 0 2026-12-29 18:51:51

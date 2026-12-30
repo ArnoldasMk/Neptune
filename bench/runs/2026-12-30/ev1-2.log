@@ -1,0 +1,7 @@
+### 2026-12-29 11:38:34 python3 bench/bench.py --tag ev1-2 --tests gen --runs 3 --max-wait 5 --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 --env GGML_VK_HOST_CALL_EVENTS=1 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/ev/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75
+ev1-2: commit c4fa5b64f-dirty, ready after 50 s, VRAM 7754 MiB, model pages -, anon N0=18.5 N2=26.4
+  not quiet after 5.0 s: 3.9 cores busy, measuring anyway
+  not quiet after 5.0 s: 8.7 cores busy, measuring anyway
+  not quiet after 5.0 s: 8.6 cores busy, measuring anyway
+  gen  gen_tps median    19.66  min    19.09  max    19.83  n=3  other cores 7.9  sha cecfd3 7c661e 4eaec4
+### exit 0 2026-12-29 11:40:55

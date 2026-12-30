@@ -1,0 +1,4 @@
+### 2026-12-29 10:35:10 python3 bench/bench.py --tag confirm-base-1 --tests gen --runs 3 --max-wait 5 -- numactl --cpunodebind=0,2 --interleave=0,2 ./build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256
+confirm-base-1: commit 3d59933a6, ready after 6 s, VRAM 5550 MiB, model pages N0=7.8 N2=7.8, anon N0=0.1 N2=0.1
+  gen  gen_tps median    10.83  min    10.72  max    10.90  n=3  other cores 1.2  sha cecfd3 7c661e bfc10d
+### exit 0 2026-12-29 10:37:20

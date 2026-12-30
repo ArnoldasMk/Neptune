@@ -1,0 +1,35 @@
+### 2026-12-30 05:18:53 bench/raw/vk_wait bench/raw/wait.spv 1000
+AMD Radeon RX Vega (RADV VEGA10), 37.04 ns per tick
+type 2 { HostVisible | HostCoherent }
+  flag : time limit, 2000000 loops, waited 613288 us, data 100, result visible 610403 us and fence 610514 us after the write
+  flag : time limit, 2000000 loops, waited 608171 us, data 101, result visible 605178 us and fence 605306 us after the write
+  flag : time limit, 2000000 loops, waited 539143 us, data 102, result visible 536193 us and fence 536223 us after the write
+  never: time limit, 2000000 loops, waited 539191 us, data 103, result visible 539298 us and fence 539333 us after the write
+type 3 { DeviceLocal | HostVisible | HostCoherent }
+  flag : time limit, 2000000 loops, waited 529413 us, data 100, result visible 526416 us and fence 526576 us after the write
+  flag : time limit, 2000000 loops, waited 519579 us, data 101, result visible 516646 us and fence 516812 us after the write
+  flag : time limit, 2000000 loops, waited 598592 us, data 102, result visible 595668 us and fence 595808 us after the write
+  never: time limit, 2000000 loops, waited 588727 us, data 103, result visible 588884 us and fence 588929 us after the write
+type 4: not for buffers
+type 5 { HostVisible | HostCoherent | HostCached }
+  flag : time limit, 2000000 loops, waited 598699 us, data 100, result visible 595724 us and fence 595756 us after the write
+  flag : time limit, 2000000 loops, waited 598702 us, data 101, result visible 595726 us and fence 595791 us after the write
+  flag : time limit, 2000000 loops, waited 534528 us, data 102, result visible 531506 us and fence 531570 us after the write
+  never: time limit, 2000000 loops, waited 539492 us, data 103, result visible 539599 us and fence 539649 us after the write
+type 6: not for buffers
+type 8 { HostVisible | HostCoherent | DeviceCoherentAMD | DeviceUncachedAMD }
+  flag : seen, 2972 loops, waited 3025 us, data 200, result visible 4 us and fence 136 us after the write
+  flag : seen, 2902 loops, waited 2944 us, data 201, result visible 4 us and fence 129 us after the write
+  flag : seen, 2800 loops, waited 2954 us, data 202, result visible 4 us and fence 50 us after the write
+  never: time limit, 952063 loops, waited 1000014 us, data 103, result visible 1000099 us and fence 1000194 us after the write
+type 9 { DeviceLocal | HostVisible | HostCoherent | DeviceCoherentAMD | DeviceUncachedAMD }
+  flag : seen, 5908 loops, waited 2969 us, data 200, result visible 8 us and fence 107 us after the write
+  flag : seen, 6168 loops, waited 2971 us, data 201, result visible 5 us and fence 56 us after the write
+  flag : seen, 6245 loops, waited 2991 us, data 202, result visible 5 us and fence 147 us after the write
+  never: time limit, 2000000 loops, waited 957825 us, data 103, result visible 958007 us and fence 958077 us after the write
+type 10 { HostVisible | HostCoherent | HostCached | DeviceCoherentAMD | DeviceUncachedAMD }
+  flag : seen, 2769 loops, waited 3025 us, data 200, result visible 4 us and fence 52 us after the write
+  flag : seen, 2728 loops, waited 2968 us, data 201, result visible 4 us and fence 49 us after the write
+  flag : seen, 2575 loops, waited 2922 us, data 202, result visible 4 us and fence 124 us after the write
+  never: time limit, 945695 loops, waited 1000003 us, data 103, result visible 1000128 us and fence 1000154 us after the write
+### exit 0 2026-12-30 05:19:02

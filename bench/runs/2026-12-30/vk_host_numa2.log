@@ -1,0 +1,18 @@
+### 2026-12-29 05:48:11 ./bench/raw/vk_host_numa 0 2
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX Vega (RADV VEGA10) (radv) | uma: 0 | rebar: 0 | fp16: 1 | bf16: 0 | fp8: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
+ggml_vulkan: codegen: on (shaderc)
+alloc cpu0: from cpus 0-5: 15.2 GB/s, 208 ns
+alloc cpu0: from cpus 8-13: 26.8 GB/s, 128 ns
+alloc cpu0: from cpus 16-21: 17.8 GB/s, 186 ns
+alloc cpu0: from cpus 24-29: 15.6 GB/s, 254 ns
+### exit 0 2026-12-29 05:48:14
+### 2026-12-29 05:48:14 ./bench/raw/vk_host_numa 8 2
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX Vega (RADV VEGA10) (radv) | uma: 0 | rebar: 0 | fp16: 1 | bf16: 0 | fp8: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
+ggml_vulkan: codegen: on (shaderc)
+alloc cpu8: from cpus 0-5: 17.2 GB/s, 247 ns
+alloc cpu8: from cpus 8-13: 25.6 GB/s, 135 ns
+alloc cpu8: from cpus 16-21: 17.4 GB/s, 247 ns
+alloc cpu8: from cpus 24-29: 14.0 GB/s, 278 ns
+### exit 0 2026-12-29 05:48:16

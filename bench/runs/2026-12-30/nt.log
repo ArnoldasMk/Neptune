@@ -1,0 +1,10 @@
+### 2026-12-30 05:51:29 python3 bench/deep.py --tag nt --load next-120k --depths 120000 --runs 3 --gen 64 --tests gen --env GGML_VK_TIMELINE=logs/nt.tl --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 --env GGML_VK_HOST_CALL_EVENTS=2 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/c128/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 1024 --moe-cache-mib 1100 --moe-cache-cpu-share 0.95 -bs
+nt: commit d8bb5849d-dirty, ready after 56 s, VRAM 7967 MiB
+  slot loaded: 120000 tokens in 1.4 s
+  not quiet after 4 s: 9.7 cores busy, measuring anyway
+  120000 fill        2.9 tok/s for 4 new tokens (119996 kept), junction max 48 C, paused 0 s
+  not quiet after 4 s: 9.9 cores busy, measuring anyway
+  not quiet after 4 s: 10.7 cores busy, measuring anyway
+  not quiet after 4 s: 9.6 cores busy, measuring anyway
+  120000 gen       22.71 tok/s  min 17.22 max 23.70 n=3  new 4 kept 120000  sclk 1122 mclk 795 busy 78% 118 W  max 63 C  other 10.0  sha 7ba6 ed3d d97d
+### exit 0 2026-12-30 05:53:28

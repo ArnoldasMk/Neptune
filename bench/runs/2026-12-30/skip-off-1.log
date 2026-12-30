@@ -1,0 +1,4 @@
+### 2026-12-29 10:08:02 python3 bench/bench.py --tag skip-off-1 --tests gen --runs 3 --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 --env GGML_VK_DISABLE_SLOT_SKIP=1 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -ub 256 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.75
+skip-off-1: commit 5f29beab2, ready after 44 s, VRAM 7845 MiB, model pages -, anon N0=18.5 N2=26.4
+  gen  gen_tps median    19.35  min    18.97  max    19.61  n=3  other cores 5.3  sha cecfd3 7c661e 1e7591
+### exit 0 2026-12-29 10:11:13

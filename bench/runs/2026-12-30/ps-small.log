@@ -1,0 +1,8 @@
+### 2026-12-30 14:05:58 numactl --cpunodebind=0,2 --interleave=0,2 python3 bench/strata.py 8192 500 100 32 --kv q8_0 --threads 16 --any-node --vram-reserve-mib 256 --no-draft --lookup 0 --window 1
+cmd refs/PolyStrata-new/build-gfx900/strata-poly --model models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf --serve --max-context 8192 --kv q8_0 --threads 16 --any-node --vram-reserve-mib 256 --no-draft --lookup 0 --window 1
+ready after 15 s: READY 8192 stop
+    500 fill       52.9 tok/s DONE 1 500 9449.6 0.2 length 0 0 0 19 140000 0 0 0.0 500 0
+    500 prompt     49.4 tok/s (100 new)   gen  22.15 tok/s, last half  23.01  n=32  vram [7914] | DONE 32 600 1988.8 1399.5 length 0 0 500 2392 36680 0 0 0.0 100 0
+    500 prompt     47.4 tok/s (100 new)   gen  25.02 tok/s, last half  25.17  n=32  vram [7914] | DONE 32 700 2084.4 1239.3 length 0 0 599 4011 36960 0 0 0.0 101 0
+    500 prompt     50.1 tok/s (100 new)   gen  25.01 tok/s, last half  25.38  n=32  vram [7914] | DONE 32 800 1985.1 1239.8 length 0 0 699 3903 36960 0 0 0.0 101 0
+### exit 0 2026-12-30 14:06:34

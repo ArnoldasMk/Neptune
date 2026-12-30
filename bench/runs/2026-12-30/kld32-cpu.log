@@ -1,0 +1,58 @@
+### 2026-12-29 09:58:58 numactl --cpunodebind=0,2 --interleave=0,2 ./build/bin/llama-perplexity -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -ctk q8_0 -ctv q8_0 -t 16 --numa numactl -lm none -c 512 -b 512 --chunks 8 -ub 256 --no-op-offload --kl-divergence --kl-divergence-base bench/raw/kld-ref32.dat
+0.37.069.726 I cmn          init: llama threadpool init, n_threads = 16
+0.38.933.402 I 
+0.38.933.459 I system_info: n_threads = 16 (n_threads_batch = 16) / 64 | Vulkan : CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | 
+0.39.024.165 I kl_divergence: computing over 8 chunks, n_ctx=512, batch_size=512, n_seq=1
+0.52.554.980 I kl_divergence: 13.53 seconds per pass - ETA 1.80 minutes
+
+chunk             PPL               ln(PPL(Q)/PPL(base))          KL Divergence              Δp RMS            Same top p
+   1       9.9229 ±    1.6774       0.00275 ±    0.00846       0.00795 ±    0.00058     2.764 ±  0.197 %    90.588 ±  1.832 %
+   2       8.2289 ±    0.9181       0.00122 ±    0.00608       0.00708 ±    0.00034     2.547 ±  0.130 %    93.333 ±  1.106 %
+   3       9.3897 ±    0.8602       0.00388 ±    0.00501       0.00746 ±    0.00027     2.592 ±  0.120 %    94.379 ±  0.833 %
+   4       9.6488 ±    0.7759       0.00365 ±    0.00442       0.00798 ±    0.00025     2.567 ±  0.099 %    94.314 ±  0.725 %
+   5       8.5447 ±    0.6132       0.00248 ±    0.00377       0.00730 ±    0.00021     2.512 ±  0.087 %    94.902 ±  0.616 %
+   6       7.8983 ±    0.5114       0.00251 ±    0.00342       0.00730 ±    0.00021     2.519 ±  0.082 %    94.183 ±  0.599 %
+   7       7.3798 ±    0.4386       0.00392 ±    0.00313       0.00698 ±    0.00019     2.471 ±  0.079 %    94.454 ±  0.542 %
+   8       7.3777 ±    0.4077       0.00377 ±    0.00290       0.00680 ±    0.00018     2.439 ±  0.073 %    94.706 ±  0.496 %
+
+====== Perplexity statistics ======
+Mean PPL(Q)                   :   7.377708 ±   0.407743
+Mean PPL(base)                :   7.349940 ±   0.405585
+Cor(ln(PPL(Q)), ln(PPL(base))):  99.86%
+Mean ln(PPL(Q)/PPL(base))     :   0.003771 ±   0.002897
+Mean PPL(Q)/PPL(base)         :   1.003778 ±   0.002908
+Mean PPL(Q)-PPL(base)         :   0.027767 ±   0.021430
+
+====== KL divergence statistics ======
+Mean    KLD:   0.006803 ±   0.000175
+Maximum KLD:   0.106186
+99.9%   KLD:   0.072015
+99.0%   KLD:   0.035292
+95.0%   KLD:   0.020741
+90.0%   KLD:   0.014682
+Median  KLD:   0.004952
+10.0%   KLD:   0.000103
+ 5.0%   KLD:   0.000012
+ 1.0%   KLD:  -0.000000
+ 0.1%   KLD:  -0.000003
+Minimum KLD:  -0.000004
+
+====== Token probability statistics ======
+Mean    Δp: -0.006 ± 0.054 %
+Maximum Δp: 14.812%
+99.9%   Δp: 12.089%
+99.0%   Δp:  7.225%
+95.0%   Δp:  4.075%
+90.0%   Δp:  2.511%
+75.0%   Δp:  0.542%
+Median  Δp: -0.000%
+25.0%   Δp: -0.498%
+10.0%   Δp: -2.549%
+ 5.0%   Δp: -4.334%
+ 1.0%   Δp: -7.476%
+ 0.1%   Δp: -11.125%
+Minimum Δp: -14.736%
+RMS Δp    :  2.439 ± 0.073 %
+Same top p: 94.706 ± 0.496 %
+
+### exit 0 2026-12-29 10:01:14

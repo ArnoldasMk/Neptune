@@ -52,6 +52,7 @@ def main():
     binary = next(c for c in cmd if c.endswith("llama-server")); src = os.path.dirname(os.path.abspath(binary)).split("/build")[0]
     git = lambda *x: subprocess.run(["git", "-C", src, *x], capture_output=True, text=True).stdout.strip()
     commit = git("rev-parse", "--short=9", "HEAD") + ("-dirty" if git("status", "--porcelain", "--untracked-files=no", "ggml", "src", "common", "tools") else "")
+    if os.path.exists(src + "/COMMIT"): commit = open(src + "/COMMIT").read().strip()   # a copy by freeze.sh
     full = cmd + ["--host", "127.0.0.1", "--port", str(a.port), "--slot-save-path", SLOTS + "/"]
     log = open(os.path.join(ROOT, "logs", f"server-{a.tag}.log"), "w"); log.write(" ".join(a.env) + " " + shlex.join(full) + "\n"); log.flush()
     try:

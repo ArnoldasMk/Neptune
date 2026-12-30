@@ -1,0 +1,6 @@
+### 2026-12-29 11:14:19 python3 bench/bench.py --tag confirm-base-5 --tests gen --runs 3 --max-wait 5 -- numactl --cpunodebind=0,2 --interleave=0,2 ./build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256
+confirm-base-5: commit ed7d90e4a, ready after 36 s, VRAM 5550 MiB, model pages N0=10.1 N2=5.3, anon N0=0.1 N2=0.1
+  not quiet after 5.0 s: 7.7 cores busy, measuring anyway
+  not quiet after 5.0 s: 4.9 cores busy, measuring anyway
+  gen  gen_tps median     9.22  min     8.22  max     9.73  n=3  other cores 4.0  sha cecfd3 7c661e bfc10d
+### exit 0 2026-12-29 11:19:48

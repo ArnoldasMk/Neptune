@@ -1,0 +1,55 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index a36007131..3d7cbb667 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1323,6 +1323,42 @@ struct llama_moe_cache::impl {
+         return true;
+     }
+ 
++    // fill the empty slots of group g with the experts that were used most, as known from before
++    // LLAMA_MOE_CACHE_REFILL=0 leaves them empty, the misses then fill them
++    void refill(group & g) {
++        static const char * env = getenv("LLAMA_MOE_CACHE_REFILL");
++        if ((env != nullptr && atoi(env) == 0) || !g.host) {
++            return;
++        }
++        moe_cache_lru & lru = g.lru;
++        std::vector<std::pair<float, int32_t>> keys;
++        for (int32_t il : g.layers) {
++            for (int32_t e = 0; e < lru.n_expert; ++e) {
++                const int32_t key = lru.make_key(il, e);
++                if (lru.last_use[key] >= 0) {
++                    keys.push_back({ lru.crf[key]*moe_cache_lru::decay(lru.clock[il] - lru.last_use[key]), key });
++                }
++            }
++        }
++        const size_t n = std::min<size_t>(keys.size(), g.n_slots);
++        std::partial_sort(keys.begin(), keys.begin() + n, keys.end(), [](const auto & a, const auto & b) { return a > b; });
++        // the least used first, so that they are the first ones to go
++        for (size_t i = n; i-- > 0; ) {
++            const int32_t key = keys[i].second;
++            const int32_t il  = lru.key_layer(key);
++            const int32_t e   = lru.key_expert(key);
++            const int32_t s   = (int32_t) (n - 1 - i);
++            for (size_t ip = 0; ip < g.banks.size(); ++ip) {
++                const ggml_tensor * w = layers[il].experts[ip];
++                ggml_backend_tensor_set_async(devices[g.id].backend, g.banks[ip], (const uint8_t *) w->data + e*w->nb[2], s*w->nb[2], w->nb[2]);
++            }
++            lru.key_of[s]         = key;
++            lru.slot_map[il][e]   = s;
++            lru.move(s, lru.class_of(key));
++            lru.n_filled++;
++        }
++    }
++
+     // before a graph that uses the cache of group ig
+     void stream_restore(int32_t ig) {
+         if (!stream_dirty || ig != stream_ig) {
+@@ -1336,6 +1372,7 @@ struct llama_moe_cache::impl {
+             ggml_backend_tensor_memset(bank, 0, offs, ggml_nbytes(bank) - offs);
+         }
+         reset_group(g);
++        refill(g);
+         g.dev.host_newer = true;
+         stream_dirty     = false;
+     }

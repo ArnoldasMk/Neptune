@@ -1,0 +1,4 @@
+### 2026-12-29 09:32:50 python3 bench/bench.py --tag fu-2300-s0.9 --tests gen --runs 3 --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256 -lm none --moe-cache-mib 2300 --moe-cache-cpu-share 0.9
+fu-2300-s0.9: commit 88da3a841, ready after 50 s, VRAM 7845 MiB, model pages -, anon N0=18.5 N2=26.4
+  gen  gen_tps median    19.23  min    18.88  max    19.88  n=3  other cores 1.5  sha 20e4d2 7c661e 69c6de
+### exit 0 2026-12-29 09:34:55

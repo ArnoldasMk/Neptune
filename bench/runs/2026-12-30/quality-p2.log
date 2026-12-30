@@ -1,0 +1,3 @@
+### 2026-12-29 09:47:10 python3 bench/quality.py save p2-s0 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/p2/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -ctk q8_0 -ctv q8_0 -t 12 --numa numactl -lm none -ub 256 -c 32768 -np 1 --jinja --moe-cache-mib 1536
+saved /home/armol/projektai/Neptune/bench/quality/p2-s0.json, tokens per prompt: [128, 128, 95, 128, 128, 128, 128, 128, 128, 128]
+### exit 0 2026-12-29 09:49:34

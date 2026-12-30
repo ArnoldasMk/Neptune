@@ -1,0 +1,4 @@
+### 2026-12-29 10:57:09 python3 bench/bench.py --tag confirm-base-3-4k --tests 4k --runs 1 --max-wait 5 -- numactl --cpunodebind=0,2 --interleave=0,2 ./build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256
+confirm-base-3-4k: commit ed7d90e4a, ready after 6 s, VRAM 5550 MiB, model pages N0=9.1 N2=6.3, anon N0=0.1 N2=0.1
+  4k   prompt_tps median    22.32  min    22.32  max    22.32  n=1  other cores 1.7  sha 490263
+### exit 0 2026-12-29 11:00:42

@@ -1,0 +1,11 @@
+== nodraft
+edit at 121782 tokens: 26.5 tok/s, drafts 0 of 0 accepted | '#!/usr/bin/env python3\n"""Neptune benchmark with a'
+text at 122000 tokens: 28.2 tok/s, drafts 0 of 0 accepted | 'libs nvidia-driver-cuda-libs nvidia-persistenced\n`'
+edit at 121782 tokens: 27.0 tok/s, drafts 0 of 0 accepted | '#!/usr/bin/env python3\n"""Neptune benchmark with a'
+text at 122000 tokens: 28.8 tok/s, drafts 0 of 0 accepted | 'libs nvidia-driver-cuda-libs nvidia-persistenced\n`'
+== ngram
+edit at 121782 tokens: 30.7 tok/s, drafts 153 of 153 accepted | '#!/usr/bin/env python3\n"""Neptune benchmark with a'
+text at 122000 tokens: 21.5 tok/s, drafts 19 of 35 accepted | 'libs nvidia-driver-cuda-libs nvidia-persistenced\n`'
+edit at 121782 tokens: 35.5 tok/s, drafts 153 of 153 accepted | '#!/usr/bin/env python3\n"""Neptune benchmark with a'
+text at 122000 tokens: 26.1 tok/s, drafts 19 of 35 accepted | 'libs nvidia-driver-cuda-libs nvidia-persistenced\n`'
+QUEUE2DONE

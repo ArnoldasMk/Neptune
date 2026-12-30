@@ -1,0 +1,21 @@
+node 2 round 0 pattern 0 done, errors 0
+node 2 round 0 pattern 1 done, errors 0
+node 2 round 0 pattern 2 done, errors 0
+node 2 round 0 pattern 3 done, errors 0
+node 2 round 0 pattern 4 done, errors 0
+node 2 round 1 pattern 0 done, errors 0
+node 2 round 1 pattern 1 done, errors 0
+node 2 round 1 pattern 2 done, errors 0
+node 2 round 1 pattern 3 done, errors 0
+node 2 round 1 pattern 4 done, errors 0
+node 2 round 2 pattern 0 done, errors 0
+node 2 round 2 pattern 1 done, errors 0
+node 2 round 2 pattern 2 done, errors 0
+node 2 round 2 pattern 3 done, errors 0
+node 2 round 2 pattern 4 done, errors 0
+node 2 round 3 pattern 0 done, errors 0
+node 2 round 3 pattern 1 done, errors 0
+node 2 round 3 pattern 2 done, errors 0
+node 2 round 3 pattern 3 done, errors 0
+node 2 round 3 pattern 4 done, errors 0
+node 2: 60 GiB, 4 rounds x 5 patterns, 0 errors, 162 s

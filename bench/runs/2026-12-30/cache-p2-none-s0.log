@@ -1,0 +1,4 @@
+### 2026-12-29 07:12:49 python3 bench/bench.py --tag cache-p2-none-s0 --tests gen --runs 3 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/p2/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256 -lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0
+cache-p2-none-s0: commit 0ba7dd6ad, ready after 39 s, VRAM 7079 MiB, model pages -, anon N0=0.1 N2=0.1
+  gen  gen_tps median    15.26  min    14.21  max    15.62  n=3  other cores 1.8  sha cecfd3 7c661e dd23c7
+### exit 0 2026-12-29 07:14:42

@@ -1,0 +1,5 @@
+### 2026-12-30 10:35:20 python3 bench/deep.py --tag cn2048-8192 --depths 8192 --runs 3 --new 4096 --tests prompt --env LLAMA_MOE_CACHE_STREAM=256 --env LLAMA_NEMOCHONK_ATTN_CHUNK=512 --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 --env GGML_VK_HOST_CALL_EVENTS=2 --env GGML_ALLOC_KEEP_CHUNKS=1 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/c128/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 2048 --moe-cache-mib 1634 --moe-cache-cpu-share 0.85 -lv 5
+cn2048-8192: commit 26c2fc588-dirty, ready after 30 s, VRAM 7750 MiB
+    8192 fill      285.5 tok/s for 8192 new tokens (0 kept), junction max 82 C, paused 0 s
+    8192 prompt   291.43 tok/s  min 288.18 max 293.20 n=3  new 4096 kept 8192  sclk 1343 mclk 490 busy 98% 161 W  max 85 C  other 2.3  sha 612d 99e2 43e3
+### exit 0 2026-12-30 10:37:20

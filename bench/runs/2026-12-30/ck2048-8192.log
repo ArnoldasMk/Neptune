@@ -1,0 +1,5 @@
+### 2026-12-30 09:17:13 python3 bench/deep.py --tag ck2048-8192 --depths 8192 --runs 3 --new 4096 --tests prompt --env LLAMA_MOE_CACHE_STREAM=256 --env LLAMA_TOP_K_ROWS_MIN_KV=16384 --env LLAMA_NEMOCHONK_ATTN_CHUNK=512 --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 --env GGML_VK_HOST_CALL_EVENTS=2 --env GGML_ALLOC_KEEP_CHUNKS=1 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/c128/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 2048 --moe-cache-mib 1645 --moe-cache-cpu-share 0.85 -lv 4
+ck2048-8192: commit aabb5e567-dirty, ready after 32 s, VRAM 7937 MiB
+    8192 fill      284.3 tok/s for 8192 new tokens (0 kept), junction max 82 C, paused 0 s
+    8192 prompt   262.16 tok/s  min 258.34 max 263.68 n=3  new 4096 kept 8192  sclk 1354 mclk 483 busy 98% 161 W  max 85 C  other 2.4  sha 612d 99e2 43e3
+### exit 0 2026-12-30 09:19:20

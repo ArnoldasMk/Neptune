@@ -20,7 +20,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CSV = os.path.join(ROOT, "bench", "results.csv")
 FIELDS = ["time", "tag", "test", "prompt", "run", "prompt_n", "prompt_tps", "gen_n", "gen_tps", "gen_ms_per_tok",
           "wall_s", "other_cores", "vram_mib", "numa_file_gib", "numa_anon_gib", "text_sha", "commit", "env", "cmd", "ram", "paused_s"]
-RAM = "224 GB, channel A one module short"
+_gib = int(open("/proc/meminfo").readline().split()[1]) / 1048576
+RAM = "224 GB, channel A one module short" if _gib < 235 else f"{round(_gib)} GiB visible, all modules"   # 7 modules show as 220, 8 as about 251
 HZ = os.sysconf("SC_CLK_TCK")
 
 
@@ -141,6 +142,7 @@ def main():
     src = os.path.dirname(os.path.abspath(binary)).split("/build")[0]
     git = lambda *x: subprocess.run(["git", "-C", src, *x], capture_output=True, text=True).stdout.strip()
     commit = git("rev-parse", "--short=9", "HEAD") + ("-dirty" if git("status", "--porcelain", "--untracked-files=no", "ggml", "src", "common", "tools") else "")
+    if os.path.exists(src + "/COMMIT"): commit = open(src + "/COMMIT").read().strip()   # a copy by freeze.sh
     env = dict(os.environ, **dict(e.split("=", 1) for e in a.env))
     full = cmd + ["--host", "127.0.0.1", "--port", str(a.port)]
     log = open(os.path.join(ROOT, "logs", f"server-{a.tag}.log"), "w")

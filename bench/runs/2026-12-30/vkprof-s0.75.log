@@ -1,0 +1,3 @@
+### 2026-12-29 08:28:39 bench/profile.sh vkprof-s0.75 wt/next GGML_VK_PERF_LOGGER=1 LLAMA_MOE_CACHE_CPU_COPY=1 GGML_SCHED_PROF=60 -- -lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.75 -lv 4
+gen 14.07 tok/s, 71.1 ms per token
+### exit 0 2026-12-29 08:29:56

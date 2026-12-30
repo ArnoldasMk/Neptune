@@ -1,0 +1,6 @@
+### 2026-12-30 12:13:21 python3 bench/spec.py mtp2 256 -- LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=2 GGML_ALLOC_KEEP_CHUNKS=1 LLAMA_MOE_CACHE_STREAM=256 LLAMA_NEMOCHONK_ATTN_CHUNK=512 LLAMA_MTP_SHARE_EMBD=1 LLAMA_SPEC_DRAFT_MOE_CACHE_MIB=100 numactl --cpunodebind=0,2 --interleave=0,2 wt/bin-g/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 1024 --moe-cache-mib 1634 --moe-cache-cpu-share 0.85 -md models-local/mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf --spec-type draft-mtp -cmoed -ngld 99 -ctkd q8_0 -ctvd q8_0 --spec-draft-n-max 2
+  edit    30.02 tok/s    33.3 ms  accepted 165/179 = 92%  same text  (other cores 1.8)
+  code    25.73 tok/s    38.9 ms  accepted 148/213 = 69%  differs at token 115  (other cores 2.8)
+  chat    23.54 tok/s    42.5 ms  accepted 125/258 = 48%  differs at token 11  (other cores 1.5)
+  prose   21.58 tok/s    46.3 ms  accepted 120/268 = 45%  differs at token 60  (other cores 1.8)
+### exit 0 2026-12-30 12:15:15

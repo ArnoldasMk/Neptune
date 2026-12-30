@@ -1,0 +1,3 @@
+### 2026-12-29 08:59:35 bench/profile.sh hc-t24 wt/next GGML_VK_HOST_CALL_PROF=1400 LLAMA_MOE_CACHE_PROF=1400 LLAMA_MOE_CACHE_CPU_COPY=1 GGML_SCHED_PROF=50 -- -lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.75 -lv 4
+gen 7.92 tok/s, 126.2 ms per token
+### exit 0 2026-12-29 09:01:11

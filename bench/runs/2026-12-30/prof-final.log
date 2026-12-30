@@ -1,0 +1,3 @@
+### 2026-12-29 12:24:29 bench/profile.sh prof-final wt/next LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=1 GGML_VK_HOST_CALL_PROF=1400 LLAMA_MOE_CACHE_PROF=1400 GGML_SCHED_PROF=50 -- -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75 -lv 4
+gen 19.68 tok/s, 50.8 ms per token
+### exit 0 2026-12-29 12:25:35

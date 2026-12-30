@@ -1,0 +1,7 @@
+### 2026-12-30 12:36:19 python3 bench/deep.py --tag sk-a --load next-120k --depths 120000 --runs 2 --new 2048 --gen 96 -- numactl --cpunodebind=0,2 --interleave=0,2 ./build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -lm none -ub 1024 --moe-cache-mib 1000 --moe-cache-cpu-share 0
+sk-a: commit 1b453602d, ready after 28 s, VRAM 7823 MiB
+  slot loaded: 120000 tokens in 0.7 s
+  120000 fill        3.2 tok/s for 4 new tokens (119996 kept), junction max 50 C, paused 0 s
+  120000 gen        9.34 tok/s  min 9.08 max 9.60 n=2  new 4 kept 120000  sclk 1438 mclk 798 busy 80% 122 W  max 67 C  other 2.4  sha 814a b6bc
+  120000 prompt   112.18 tok/s  min 111.76 max 112.59 n=2  new 2048 kept 120000  sclk 1340 mclk 696 busy 96% 155 W  max 82 C  other 2.3  sha 3839 bb43
+### exit 0 2026-12-30 12:38:03

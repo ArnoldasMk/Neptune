@@ -1,0 +1,6 @@
+### 2026-12-29 07:43:32 python3 bench/bench.py --tag p4-mmap-off --tests gen --runs 3 --env GGML_NEPTUNE_MXFP4=0 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/p4/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256
+p4-mmap-off: commit f5e347f46, ready after 42 s, VRAM 5550 MiB, model pages N0=9.9 N2=4.9, anon N0=0.1 N2=0.1
+  not quiet after 60 s: 2.0 cores busy, measuring anyway
+  not quiet after 60 s: 4.4 cores busy, measuring anyway
+  gen  gen_tps median     8.83  min     8.51  max     9.56  n=3  other cores 3.5  sha cecfd3 7c661e bfc10d
+### exit 0 2026-12-29 07:52:14

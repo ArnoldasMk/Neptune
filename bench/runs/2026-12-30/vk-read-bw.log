@@ -1,0 +1,21 @@
+### 2026-12-29 18:24:54 bench/raw/vk_read_bw /tmp/bw/r.spv 1024
+AMD Radeon RX Vega (RADV VEGA10), 1024 MiB
+read only        16 KiB per workgroup, 1024 MiB per dispatch: median 327 max 335 GB/s
+read only        16 KiB per workgroup,   32 MiB per dispatch: median 131 max 134 GB/s
+read only        16 KiB per workgroup,    8 MiB per dispatch: median 159 max 161 GB/s
+read only        64 KiB per workgroup, 1024 MiB per dispatch: median 204 max 217 GB/s
+read only        64 KiB per workgroup,   32 MiB per dispatch: median 130 max 135 GB/s
+read only        64 KiB per workgroup,    8 MiB per dispatch: median 152 max 154 GB/s
+read only       256 KiB per workgroup, 1024 MiB per dispatch: median 185 max 211 GB/s
+read only       256 KiB per workgroup,   32 MiB per dispatch: median 187 max 189 GB/s
+read only       256 KiB per workgroup,    8 MiB per dispatch: median 64 max 65 GB/s
+bytes to float   16 KiB per workgroup, 1024 MiB per dispatch: median 336 max 341 GB/s
+bytes to float   16 KiB per workgroup,   32 MiB per dispatch: median 134 max 141 GB/s
+bytes to float   16 KiB per workgroup,    8 MiB per dispatch: median 182 max 183 GB/s
+bytes to float   64 KiB per workgroup, 1024 MiB per dispatch: median 227 max 237 GB/s
+bytes to float   64 KiB per workgroup,   32 MiB per dispatch: median 167 max 169 GB/s
+bytes to float   64 KiB per workgroup,    8 MiB per dispatch: median 141 max 142 GB/s
+bytes to float  256 KiB per workgroup, 1024 MiB per dispatch: median 227 max 236 GB/s
+bytes to float  256 KiB per workgroup,   32 MiB per dispatch: median 170 max 174 GB/s
+bytes to float  256 KiB per workgroup,    8 MiB per dispatch: median 57 max 57 GB/s
+### exit 0 2026-12-29 18:24:56

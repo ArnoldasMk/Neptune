@@ -1,0 +1,3 @@
+### 2026-12-29 06:41:42 python3 bench/bench.py --tag thr-all-24 --tests gen --runs 3 -- numactl --cpunodebind=0,1,2,3 --interleave=0,2 ./build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 24 --numa numactl -ub 256
+thr-all-24: server exited with 1, see /home/armol/projektai/Neptune/logs/server-thr-all-24.log
+### exit 2 2026-12-29 06:41:43

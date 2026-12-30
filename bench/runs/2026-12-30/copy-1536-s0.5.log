@@ -1,0 +1,4 @@
+### 2026-12-29 08:22:21 python3 bench/bench.py --tag copy-1536-s0.5 --tests gen --runs 3 --env LLAMA_MOE_CACHE_CPU_COPY=1 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256 -lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.5 -lv 4
+copy-1536-s0.5: commit 376295cd9, ready after 47 s, VRAM 7080 MiB, model pages -, anon N0=22.5 N2=22.5
+  gen  gen_tps median    15.74  min    15.03  max    16.06  n=3  other cores 0.6  sha cecfd3 5a2db5 c22095
+### exit 0 2026-12-29 08:24:28

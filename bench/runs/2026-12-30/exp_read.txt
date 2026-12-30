@@ -1,0 +1,10 @@
+THP=0 exp,T=8,cpus=0-3,8-11,nodes=0,2,median 36.20 GB/s (min 35.28 max 36.97),25.85 ms
+THP=0 exp,T=16,cpus=0-15,nodes=0,2,median 41.12 GB/s (min 36.69 max 42.13),22.76 ms
+THP=0 exp,T=32,cpus=0-15,32-47,nodes=0,2,median 36.85 GB/s (min 32.81 max 41.37),25.39 ms
+THP=0 exp,T=31,cpus=0-21,23-31,nodes=0,2,median 32.31 GB/s (min 23.12 max 37.33),28.97 ms
+THP=1 exp,T=8,cpus=0-3,8-11,nodes=0,2,median 29.55 GB/s (min 29.29 max 30.29),31.67 ms
+THP=1 exp,T=16,cpus=0-15,nodes=0,2,median 28.73 GB/s (min 28.12 max 29.47),32.57 ms
+THP=1 exp,T=32,cpus=0-15,32-47,nodes=0,2,median 26.15 GB/s (min 23.73 max 29.85),35.79 ms
+THP=1 exp,T=31,cpus=0-21,23-31,nodes=0,2,median 22.68 GB/s (min 14.42 max 25.28),41.27 ms
+THP=1 exp,T=8,cpus=8-15,nodes=2,median 32.81 GB/s (min 31.69 max 33.40),28.53 ms
+exp,T=8,cpus=0-7,nodes=0,median 23.76 GB/s (min 22.69 max 24.18),39.38 ms

@@ -1,0 +1,4 @@
+### 2026-12-29 08:09:22 python3 bench/bench.py --tag next-1536-s0.75 --tests gen --runs 3 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 16 --numa numactl -ub 256 -lm none --moe-cache-mib 1536 --moe-cache-cpu-share 0.75
+next-1536-s0.75: commit 376295cd9, ready after 39 s, VRAM 7080 MiB, model pages -, anon N0=0.1 N2=0.1
+  gen  gen_tps median    12.17  min    11.88  max    12.53  n=3  other cores 0.8  sha cecfd3 7c661e 03518b
+### exit 0 2026-12-29 08:11:27

@@ -1,0 +1,14 @@
+### 2026-12-30 12:31:46 python3 bench/reuse.py 24000
+server ready after 30 s
+1 first question                           processed  24031  kept      0  prompt    84.0 s  total    91.7 s | 'This is **llama.cpp**, an open-source C/C++ engine for running and ser'
+2 follow-up                                processed     14  kept  24195  prompt     0.5 s  total     1.6 s | 'docs/moe-cache.md'
+3 second follow-up                         processed      7  kept  24238  prompt     0.8 s  total     1.7 s | 'docs/multi-gpu.md'
+3b follow-up, app drops the reasoning      processed     61  kept  24027  prompt     2.0 s  total     3.6 s | 'docs'
+4 last message edited                      processed    224  kept  24027  prompt     3.2 s  total     4.3 s | 'C++'
+5 first question edited (end of message)   processed   2048  kept  21983  prompt     7.4 s  total    10.5 s | 'llama.cpp is licensed under the MIT License.'
+6 edited in the middle of the document     processed  15844  kept   8192  prompt    57.9 s  total    64.2 s | 'This is **llama.cpp**, an open-source C++ engine for efficient local i'
+7 back to conversation 1                   processed   2262  kept  21983  prompt    10.9 s  total    12.2 s | 'docs/multi-gpu.md'
+server stopped in 5 s
+server ready after 32 s
+8 follow-up after a restart                processed      8  kept  24241  prompt     1.3 s  total     3.7 s | 'docs/multi-gpu.md'
+### exit 0 2026-12-30 12:36:12

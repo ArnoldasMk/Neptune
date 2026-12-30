@@ -1,0 +1,12 @@
+### 2026-12-30 13:54:47 bash -c wt/bin-serve/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 0 --no-warmup -c 512 -np 1 --host 127.0.0.1 --port 8911 > logs/server-tok.log 2>&1 & S=$!; python3 - <<P
+import json,time,urllib.request
+def req(p,b=None):
+    r=urllib.request.Request("http://127.0.0.1:8911"+p,data=json.dumps(b).encode() if b else None,headers={"Content-Type":"application/json"}); return json.load(urllib.request.urlopen(r,timeout=60))
+for i in range(180):
+    try: req("/health"); break
+    except OSError: time.sleep(.5)
+t=req("/tokenize",dict(content=open("bench/data/deep.txt").read()))["tokens"]; json.dump(t,open("bench/data/deep.tokens.json","w")); print(len(t),"tokens")
+P
+kill -INT $S; wait $S
+162122 tokens
+### exit 0 2026-12-30 13:55:10

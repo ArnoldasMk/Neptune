@@ -1,0 +1,22 @@
+### 2026-12-29 11:45:31 bench/prof_prompt.sh pp-prof wt/next
+prompt 166.7 tok/s with the timer on
+GPU 12.08 s in 229 graphs
+    1.56 s  12.9%     84 x  MUL_MAT_ID mxfp4 m=4096 n=* k=768 n_expert=512 batch=1024
+    1.52 s  12.6%     84 x  MUL_MAT_ID mxfp4 m=768 n=* k=4096 n_expert=512 batch=1024
+    1.31 s  10.9%    128 x  MUL_MAT q8_0 m=9216 n=* k=3072
+    0.67 s   5.5%    144 x  MUL_MAT q8_0 m=3072 n=* k=4096
+    0.61 s   5.0%    144 x  MUL_MAT q8_0 m=4096 n=* k=3072
+    0.60 s   4.9%    128 x  MUL_MAT q8_0 m=4608 n=* k=3072
+    0.55 s   4.6%    160 x  GATED_DELTA_NET
+    0.53 s   4.4%     28 x  MUL_MAT_ID mxfp4 m=4096 n=* k=768 n_expert=512 batch=1020
+    0.51 s   4.3%     28 x  MUL_MAT_ID mxfp4 m=768 n=* k=4096 n_expert=512 batch=1020
+    0.43 s   3.6%    480 x  CONCAT
+    0.40 s   3.3%    128 x  MUL_MAT q8_0 m=3072 n=* k=3072
+    0.22 s   1.8%    256 x  SCALE
+    0.22 s   1.8%    472 x  ADD
+    0.21 s   1.7%     16 x  MUL_MAT q8_0 m=3072 n=* k=12288
+    0.20 s   1.6%    112 x  CUSTOM
+    0.18 s   1.5%    240 x  UNARY+SCALE+RELU+SQR TANH
+    0.18 s   1.5%    128 x  MUL_MAT q8_0 m=1536 n=* k=3072
+    0.18 s   1.5%      8 x  FLASH_ATTN_EXT dst(256,16,1024,1),  q(256,1024,16,1),  k(256,4096,1,1),  v(256,4096,1,1),  m(4096,1024,1,1)
+### exit 0 2026-12-29 11:47:03

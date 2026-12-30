@@ -1,0 +1,13 @@
+### 2026-12-29 05:41:56 ./bench/raw/vk_upload
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX Vega (RADV VEGA10) (radv) | uma: 0 | rebar: 0 | fp16: 1 | bf16: 0 | fp8: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
+ggml_vulkan: codegen: on (shaderc)
+upload,pinned,chunk 512.00 MiB,median 11.76 GB/s (min 9.76 max 11.79)
+upload,pinned,chunk 64.00 MiB,median 11.71 GB/s (min 11.69 max 11.71)
+upload,pinned,chunk 1.59 MiB,median 10.80 GB/s (min 10.78 max 10.81)
+upload,malloc,chunk 512.00 MiB,median 4.24 GB/s (min 1.84 max 4.31)
+upload,malloc,chunk 64.00 MiB,median 4.11 GB/s (min 4.01 max 4.16)
+upload,malloc,chunk 1.59 MiB,median 2.59 GB/s (min 2.51 max 2.62)
+4 KiB upload + synchronize: median 48.2 us (p10 45.2 p90 52.8)
+4 KiB readback: median 82.0 us (p10 75.7 p90 101.1)
+### exit 0 2026-12-29 05:42:01

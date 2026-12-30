@@ -1,0 +1,36 @@
+### 2026-12-29 15:58:06 python3 bench/deep.py --tag d-base --depths 4096,32768,65536,120000 --runs 2 --save next-120k --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 --env GGML_VK_HOST_CALL_EVENTS=1 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 1024 --moe-cache-mib 1100 --moe-cache-cpu-share 0.75
+d-base: commit f1401c0b9, ready after 49 s, VRAM 7923 MiB
+  not quiet after 30 s: 9.6 cores busy, measuring anyway
+    4096 fill      105.1 tok/s for 4096 new tokens (0 kept), junction max 82 C, paused 0 s
+  not quiet after 30 s: 7.0 cores busy, measuring anyway
+  not quiet after 30 s: 6.2 cores busy, measuring anyway
+    4096 gen       16.67 tok/s  min 15.95 max 17.39 n=2  new 4 kept 4096  sclk 1332 mclk 790 busy 70% 128 W  max 71 C  other 8.9  sha f8e8 53ba
+  not quiet after 30 s: 2.5 cores busy, measuring anyway
+  not quiet after 30 s: 9.7 cores busy, measuring anyway
+    4096 prompt   134.53 tok/s  min 105.73 max 163.32 n=2  new 2048 kept 4096  sclk 1423 mclk 718 busy 96% 148 W  max 79 C  other 10.2  sha 7edf f8ae
+  not quiet after 30 s: 2.6 cores busy, measuring anyway
+   32768 fill       99.4 tok/s for 28672 new tokens (4096 kept), junction max 89 C, paused 18 s
+  not quiet after 30 s: 4.5 cores busy, measuring anyway
+  not quiet after 30 s: 10.9 cores busy, measuring anyway
+   32768 gen       16.90 tok/s  min 16.65 max 17.15 n=2  new 4 kept 32768  sclk 1386 mclk 794 busy 72% 132 W  max 75 C  other 8.7  sha eb4b 88de
+  not quiet after 30 s: 8.9 cores busy, measuring anyway
+  not quiet after 30 s: 9.1 cores busy, measuring anyway
+   32768 prompt   125.87 tok/s  min 113.12 max 138.62 n=2  new 2048 kept 32768  sclk 1390 mclk 704 busy 96% 150 W  max 80 C  other 9.0  sha bb8c ab46
+  not quiet after 30 s: 8.9 cores busy, measuring anyway
+   65536 fill       95.3 tok/s for 32768 new tokens (32768 kept), junction max 89 C, paused 24 s
+  not quiet after 30 s: 9.0 cores busy, measuring anyway
+  not quiet after 30 s: 9.0 cores busy, measuring anyway
+   65536 gen       15.92 tok/s  min 15.65 max 16.20 n=2  new 4 kept 65536  sclk 1376 mclk 787 busy 70% 130 W  max 72 C  other 8.6  sha 3c04 2361
+  not quiet after 30 s: 9.1 cores busy, measuring anyway
+  not quiet after 30 s: 9.3 cores busy, measuring anyway
+   65536 prompt    97.09 tok/s  min 96.77 max 97.42 n=2  new 2048 kept 65536  sclk 1385 mclk 726 busy 96% 149 W  max 81 C  other 9.4  sha 3238 ca92
+  not quiet after 30 s: 10.7 cores busy, measuring anyway
+  120000 fill       67.2 tok/s for 54464 new tokens (65536 kept), junction max 89 C, paused 36 s
+  not quiet after 30 s: 61.9 cores busy, measuring anyway
+  not quiet after 30 s: 4.5 cores busy, measuring anyway
+  120000 gen        8.75 tok/s  min 2.08 max 15.41 n=2  new 4 kept 120000  sclk 807 mclk 465 busy 53% 80 W  max 68 C  other 58.2  sha 00f6 31f7
+  not quiet after 30 s: 3.8 cores busy, measuring anyway
+  not quiet after 30 s: 3.4 cores busy, measuring anyway
+  120000 prompt    81.03 tok/s  min 80.54 max 81.51 n=2  new 2048 kept 120000  sclk 1420 mclk 758 busy 96% 146 W  max 82 C  other 5.4  sha 3839 bb43
+  slot saved: 120000 tokens, 1005 MiB in 0.7 s
+### exit 0 2026-12-29 16:40:04

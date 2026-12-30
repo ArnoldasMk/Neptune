@@ -1,0 +1,12 @@
+### 2026-12-29 12:05:24 python3 bench/toolcheck.py --env LLAMA_MOE_CACHE_FUSED=1 --env LLAMA_MOE_CACHE_NODE_SPLIT=0.42 -- numactl --cpunodebind=0,2 --interleave=0,2 wt/next/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 32768 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -ub 1024 -lm none --moe-cache-mib 1800 --moe-cache-cpu-share 0.75
+  read a file, seed 1: OK, ('read_file', {'path': 'src/stats.py'}), 24 tokens
+  read a file, seed 2: OK, ('read_file', {'path': 'src/stats.py'}), 55 tokens
+  read a file, seed 3: OK, ('read_file', {'path': 'src/stats.py'}), 66 tokens
+  edit a file, seed 1: OK, exact edit, fixed file passes, 44 tokens
+  edit a file, seed 2: OK, exact edit, fixed file passes, 55 tokens
+  edit a file, seed 3: OK, exact edit, fixed file passes, 74 tokens
+  write code, seed 1: OK, tests passed, 324 tokens
+  write code, seed 2: OK, tests passed, 359 tokens
+  write code, seed 3: OK, tests passed, 244 tokens
+9 of 9 passed
+### exit 0 2026-12-29 12:07:38

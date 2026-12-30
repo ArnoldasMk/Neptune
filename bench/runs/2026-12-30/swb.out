@@ -1,0 +1,6 @@
+r1 T=12 share=0.85 sw2: 2.92 tok/s  min 2.74 max 2.92 n=3    sha 7ba6 ed3d d97d | gpu 331.56  between 8.00  total 341.98  dev_wait 2.00  cpu 19.77  
+r1 T=16 share=0.85 sw2: 26.19 tok/s  min 17.30 max 27.02 n=3    sha 7ba6 ed3d d97d | gpu 32.61  between 0.77  total 35.77  dev_wait 2.64  cpu 14.94  
+r1 T=14 share=0.85 sw2: 26.25 tok/s  min 17.09 max 27.12 n=3    sha 7ba6 ed3d d97d | gpu 32.32  between 0.77  total 35.59  dev_wait 2.71  cpu 14.58  
+r1 T=10 share=0.85 sw2: 26.45 tok/s  min 17.32 max 27.05 n=3    sha 7ba6 ed3d d97d | gpu 32.24  between 0.78  total 35.47  dev_wait 2.96  cpu 14.65  
+r1 T=12 share=0.8 sw2: 25.61 tok/s  min 16.89 max 26.54 n=3    sha 7ba6 ed3d d97d | gpu 33.61  between 0.41  total 36.47  dev_wait 1.76  cpu 14.60  
+r1 T=12 share=0.9 sw2: 26.20 tok/s  min 16.80 max 26.64 n=3    sha 7ba6 ed3d d97d | gpu 32.81  between 0.77  total 36.13  dev_wait 5.17  cpu 16.22  

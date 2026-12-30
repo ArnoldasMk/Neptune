@@ -1,0 +1,16 @@
+### 2026-12-30 15:10:24 python3 bench/needle.py run stock --tokens 120000 -- LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=2 GGML_ALLOC_KEEP_CHUNKS=1 LLAMA_MOE_CACHE_STREAM=256 LLAMA_NEMOCHONK_ATTN_CHUNK=512 numactl --cpunodebind=0,2 --interleave=0,2 ./build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 1024 --moe-cache-mib 1000 --moe-cache-cpu-share 0.85
+stock: read 120166 tokens in 1303 s, 92 tok/s
+  depth   2%  Falcon   5185: OK   '5185.\n\n### F' reverse OK   'Falcon depot.\n\nQ'
+  depth  10%  Otter    6874: OK   '6874.\n\n### F' reverse OK   'Otter depot.\n\nQu'
+  depth  20%  Badger   9684: OK   '9684.\n\n### F' reverse OK   'Badger depot.\n\nQ'
+  depth  30%  Heron    1475: OK   '1475.\n\n### F' reverse OK   'Heron depot.\n\nQu'
+  depth  40%  Lynx     8628: OK   '8628.\n\n### F' reverse OK   'Lynx depot.\n\nQue'
+  depth  50%  Walrus   5080: OK   '5080.\n\n### F' reverse OK   'Walrus depot.\n\n#'
+  depth  60%  Gecko    1849: OK   '1849.\n\n### F' reverse OK   'Gecko depot.\n\n##'
+  depth  70%  Magpie   3569: OK   '3569.\n\n### F' reverse OK   'Magpie depot.\n\n#'
+  depth  80%  Bison    2854: OK   '2854.\n\n### F' reverse OK   'Bison depot.\n\n##'
+  depth  88%  Ferret   7091: OK   '7091.\n\n### F' reverse OK   'Ferret depot.\n\n#'
+  depth  94%  Pelican  8685: OK   '8685.\n\n### F' reverse OK   'Pelican depot.\n\n'
+  depth  98%  Marmot   5039: OK   '5039.\n\n### F' reverse OK   'Marmot depot.\n\n#'
+  facts 12/12, reverse 12/12
+### exit 0 2026-12-30 15:33:45

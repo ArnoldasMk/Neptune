@@ -1,0 +1,4 @@
+### 2026-12-30 11:08:55 python3 bench/lengths.py -- LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=2 GGML_ALLOC_KEEP_CHUNKS=1 LLAMA_MOE_CACHE_STREAM=256 LLAMA_NEMOCHONK_ATTN_CHUNK=512 numactl --cpunodebind=0,2 --interleave=0,2 wt/c128/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 2048 --moe-cache-mib 1634 --moe-cache-cpu-share 0.85
+1:1:8e65 3:3:9a01 9:9:edb8 20:20:1aa1 33:33:e077 60:60:c51f 100:100:6c9e 200:200:4d24 260:260:bffb 400:400:bbdb 511:511:d8da 513:513:e1ed 600:600:04a4 1000:1000:817e 1023:1023:406b 1025:1025:7eca 1100:1100:ecc1 1300:1300:d476 1537:1537:d265 2047:2047:8809 2049:2049:808c 2100:2100:990a 2500:2500:70a9 
+all lengths done
+### exit 0 2026-12-30 11:11:56

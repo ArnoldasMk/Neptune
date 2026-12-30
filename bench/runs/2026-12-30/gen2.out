@@ -1,0 +1,13 @@
+11:52 g-base: 28.59 tok/s  min 18.18 max 29.04 n=4    sha 7ba6 ed3d d97d bcef | gpu 32.11  between 1.44  total 34.54  dev_wait 1.31  cpu 15.43  
+11:53 g-pick: 28.42 tok/s  min 17.98 max 29.05 n=4    sha 7ba6 ed3d d97d bcef | gpu 32.05  between 1.52  total 34.57  dev_wait 1.53  cpu 15.42  
+alloc_fast_pages: node 0: 154 blocks of 256 MiB: fastest 33.9, median 16.3, slowest 14.6 GB/s, slowest of the 74 that are kept 16.6 GB/s
+alloc_fast_pages: node 2: 186 blocks of 256 MiB: fastest 38.3, median 30.5, slowest 25.9 GB/s, slowest of the 106 that are kept 30.3 GB/s
+11:55 g-bor: 28.28 tok/s  min 17.79 max 28.74 n=4    sha 7ba6 ed3d d97d bcef | gpu 31.63  between 1.46  total 33.82  dev_wait 1.59  cpu 13.98  
+11:56 g-both: 27.85 tok/s  min 17.71 max 28.29 n=4    sha 7ba6 ed3d d97d bcef | gpu 32.02  between 1.54  total 34.31  dev_wait 1.63  cpu 14.20  
+alloc_fast_pages: node 0: 154 blocks of 256 MiB: fastest 25.5, median 16.0, slowest 13.9 GB/s, slowest of the 74 that are kept 16.2 GB/s
+alloc_fast_pages: node 2: 186 blocks of 256 MiB: fastest 32.6, median 30.6, slowest 28.1 GB/s, slowest of the 106 that are kept 30.5 GB/s
+11:57 g-base: 28.62 tok/s  min 18.32 max 29.34 n=4    sha 7ba6 ed3d d97d bcef | gpu 31.44  between 1.47  total 34.42  dev_wait 1.36  cpu 15.37  
+11:58 g-pick: 28.34 tok/s  min 18.06 max 29.16 n=4    sha 7ba6 ed3d d97d bcef | gpu 32.35  between 1.53  total 34.63  dev_wait 1.47  cpu 15.47  
+alloc_fast_pages: node 0: 154 blocks of 256 MiB: fastest 24.5, median 15.7, slowest 12.7 GB/s, slowest of the 74 that are kept 16.0 GB/s
+alloc_fast_pages: node 2: 186 blocks of 256 MiB: fastest 33.2, median 30.8, slowest 29.0 GB/s, slowest of the 106 that are kept 30.6 GB/s
+GENDONE

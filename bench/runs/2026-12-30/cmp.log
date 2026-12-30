@@ -1,0 +1,11 @@
+### 2026-12-30 15:09:10 bash /tmp/cmp.sh
+answer 1: PolyStrata and ours same | ours: prompt 226.2 gen 21.0
+   P: '-driver-cuda-3:570.133.07-1.fc41.x86_64" is already installed.\nPackage "nvidia-driver-libs-3:570.133.07-1.fc41.x86_64" is already installed.\nPackage "nvidia-dri'
+   O: '-driver-cuda-3:570.133.07-1.fc41.x86_64" is already installed.\nPackage "nvidia-driver-libs-3:570.133.07-1.fc41.x86_64" is already installed.\nPackage "nvidia-dri'
+answer 2: PolyStrata and ours same | ours: prompt 252.2 gen 28.8
+   P: ' you need to pass the device to the container:\n\n```sh\ndocker run --device=/dev/et0 ...\n```\n\n## Develop\n\n### I. Prerequisites\n\n1. **Install custom RISC-V toolcha'
+   O: ' you need to pass the device to the container:\n\n```sh\ndocker run --device=/dev/et0 ...\n```\n\n## Develop\n\n### I. Prerequisites\n\n1. **Install custom RISC-V toolcha'
+answer 3: PolyStrata and ours differ at token 61 of 96 | ours: prompt 247.1 gen 28.1
+   P: 'Snapdragon 8 Elite)</td><td align="center">Support</td></tr>\n  <tr><td>Adreno 830 (Snapdragon 8 Elite Gen 5)</td><td align="center">Support</td></tr>\n  <tr><td>'
+   O: 'Snapdragon 8 Elite)</td><td align="center">Support</td></tr>\n  <tr><td>Adreno 830 (Snapdragon 8 Elite Gen 5)</td><td align="center">Support</td></tr>\n  <tr><td>'
+### exit 0 2026-12-30 15:10:24

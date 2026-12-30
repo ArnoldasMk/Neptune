@@ -1,0 +1,6 @@
+### 2026-12-30 12:24:08 python3 bench/spec.py ng5-7 256 -- LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=0.42 GGML_VK_HOST_CALL_EVENTS=2 GGML_ALLOC_KEEP_CHUNKS=1 LLAMA_MOE_CACHE_STREAM=256 LLAMA_NEMOCHONK_ATTN_CHUNK=512 numactl --cpunodebind=0,2 --interleave=0,2 wt/c128/build/bin/llama-server -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl -lm none -ub 1024 --moe-cache-mib 1634 --moe-cache-cpu-share 0.85 --spec-type ngram-simple --spec-ngram-simple-size-n 5 --spec-ngram-simple-size-m 7
+  edit    37.90 tok/s    26.4 ms  accepted 220/226 = 97%  same text  (other cores 2.4)
+  code    22.46 tok/s    44.5 ms  accepted 10/61 = 16%  differs at token 12  (other cores 1.9)
+  chat    29.06 tok/s    34.4 ms  accepted 31/49 = 63%  differs at token 167  (other cores 2.1)
+  prose   29.54 tok/s    33.9 ms  accepted 0/0  differs at token 20  (other cores 1.8)
+### exit 0 2026-12-30 12:25:56

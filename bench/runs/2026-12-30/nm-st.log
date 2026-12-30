@@ -1,0 +1,655 @@
+### 2026-12-30 08:02:13 wt/c128/build/bin/test-nemochonk-ops
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX Vega (RADV VEGA10) (radv) | uma: 0 | rebar: 0 | fp16: 1 | bf16: 0 | fp8: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
+ggml_vulkan: codegen: on (shaderc)
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 314855655734605636
+SGPRs: 48
+VGPRs: 24
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 832
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 1327398480
+Instructions: 157
+Copies: 11
+Branches: 3
+Latency: 1174
+Inverse Throughput: 492
+VMEM Clause: 3
+SMEM Clause: 5
+Pre-Sched SGPRs: 19
+Pre-Sched VGPRs: 9
+VALU: 83
+SALU: 53
+VMEM: 3
+SMEM: 10
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 1706630451823431219
+SGPRs: 32
+VGPRs: 8
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 1460
+LDS size: 4096
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 4090775439
+Instructions: 244
+Copies: 45
+Branches: 16
+Latency: 2927
+Inverse Throughput: 480
+VMEM Clause: 12
+SMEM Clause: 18
+Pre-Sched SGPRs: 19
+Pre-Sched VGPRs: 8
+VALU: 92
+SALU: 66
+VMEM: 12
+SMEM: 26
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 7006033998797252478
+SGPRs: 32
+VGPRs: 12
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 308
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 1851981686
+Instructions: 59
+Copies: 8
+Branches: 5
+Latency: 1708
+Inverse Throughput: 171
+VMEM Clause: 5
+SMEM Clause: 3
+Pre-Sched SGPRs: 17
+Pre-Sched VGPRs: 10
+VALU: 20
+SALU: 20
+VMEM: 5
+SMEM: 3
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 12410388781704387333
+SGPRs: 32
+VGPRs: 12
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 332
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 2445879453
+Instructions: 63
+Copies: 8
+Branches: 5
+Latency: 1738
+Inverse Throughput: 174
+VMEM Clause: 5
+SMEM Clause: 3
+Pre-Sched SGPRs: 16
+Pre-Sched VGPRs: 10
+VALU: 26
+SALU: 18
+VMEM: 5
+SMEM: 3
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 3702115212656307100
+SGPRs: 48
+VGPRs: 16
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 488
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 1359568296
+Instructions: 79
+Copies: 4
+Branches: 1
+Latency: 956
+Inverse Throughput: 402
+VMEM Clause: 2
+SMEM Clause: 1
+Pre-Sched SGPRs: 21
+Pre-Sched VGPRs: 6
+VALU: 55
+SALU: 12
+VMEM: 2
+SMEM: 6
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 9056478199206675444
+SGPRs: 96
+VGPRs: 32
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 18600
+LDS size: 512
+Scratch size: 0
+Subgroups per SIMD: 8
+Combined inputs: 0
+Combined outputs: 0
+Hash: 2885170316
+Instructions: 3435
+Copies: 854
+Branches: 252
+Latency: 240621
+Inverse Throughput: 30078
+VMEM Clause: 267
+SMEM Clause: 188
+Pre-Sched SGPRs: 87
+Pre-Sched VGPRs: 6
+VALU: 1162
+SALU: 978
+VMEM: 267
+SMEM: 287
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 9433859277887271305
+SGPRs: 48
+VGPRs: 32
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 504
+LDS size: 512
+Scratch size: 0
+Subgroups per SIMD: 8
+Combined inputs: 0
+Combined outputs: 0
+Hash: 3733983991
+Instructions: 99
+Copies: 16
+Branches: 8
+Latency: 26832
+Inverse Throughput: 4780
+VMEM Clause: 3
+SMEM Clause: 3
+Pre-Sched SGPRs: 26
+Pre-Sched VGPRs: 5
+VALU: 29
+SALU: 35
+VMEM: 3
+SMEM: 5
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 2713766340550172401
+SGPRs: 48
+VGPRs: 24
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 1496
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 758718391
+Instructions: 292
+Copies: 15
+Branches: 8
+Latency: 1297
+Inverse Throughput: 695
+VMEM Clause: 4
+SMEM Clause: 10
+Pre-Sched SGPRs: 27
+Pre-Sched VGPRs: 12
+VALU: 186
+SALU: 66
+VMEM: 4
+SMEM: 17
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 6057411693845048475
+SGPRs: 64
+VGPRs: 64
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 1792
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 4
+Combined inputs: 0
+Combined outputs: 0
+Hash: 578176046
+Instructions: 330
+Copies: 11
+Branches: 5
+Latency: 9516
+Inverse Throughput: 2900
+VMEM Clause: 7
+SMEM Clause: 11
+Pre-Sched SGPRs: 40
+Pre-Sched VGPRs: 55
+VALU: 106
+SALU: 85
+VMEM: 82
+SMEM: 13
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 862597203024771732
+SGPRs: 32
+VGPRs: 8
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 488
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 4068235687
+Instructions: 86
+Copies: 15
+Branches: 6
+Latency: 1468
+Inverse Throughput: 183
+VMEM Clause: 10
+SMEM Clause: 5
+Pre-Sched SGPRs: 13
+Pre-Sched VGPRs: 3
+VALU: 31
+SALU: 17
+VMEM: 16
+SMEM: 5
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 6155107186067507774
+SGPRs: 48
+VGPRs: 24
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 1260
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 3677474275
+Instructions: 225
+Copies: 10
+Branches: 2
+Latency: 1889
+Inverse Throughput: 967
+VMEM Clause: 6
+SMEM Clause: 5
+Pre-Sched SGPRs: 23
+Pre-Sched VGPRs: 9
+VALU: 159
+SALU: 42
+VMEM: 6
+SMEM: 10
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 15607460386384147777
+SGPRs: 48
+VGPRs: 32
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 544
+LDS size: 512
+Scratch size: 0
+Subgroups per SIMD: 8
+Combined inputs: 0
+Combined outputs: 0
+Hash: 4000906256
+Instructions: 104
+Copies: 18
+Branches: 8
+Latency: 27128
+Inverse Throughput: 4788
+VMEM Clause: 4
+SMEM Clause: 3
+Pre-Sched SGPRs: 27
+Pre-Sched VGPRs: 5
+VALU: 30
+SALU: 37
+VMEM: 4
+SMEM: 5
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 8107696264499466080
+SGPRs: 112
+VGPRs: 256
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 8560
+LDS size: 5120
+Scratch size: 0
+Subgroups per SIMD: 1
+Combined inputs: 0
+Combined outputs: 0
+Hash: 2630828435
+Instructions: 1645
+Copies: 139
+Branches: 23
+Latency: 6926
+Inverse Throughput: 6926
+VMEM Clause: 23
+SMEM Clause: 6
+Pre-Sched SGPRs: 70
+Pre-Sched VGPRs: 186
+VALU: 1187
+SALU: 239
+VMEM: 83
+SMEM: 11
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 11677361064209398723
+SGPRs: 32
+VGPRs: 12
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 1016
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 3813868387
+Instructions: 190
+Copies: 25
+Branches: 13
+Latency: 16072
+Inverse Throughput: 2228
+VMEM Clause: 17
+SMEM Clause: 13
+Pre-Sched SGPRs: 22
+Pre-Sched VGPRs: 7
+VALU: 76
+SALU: 35
+VMEM: 17
+SMEM: 27
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 964390544592969980
+SGPRs: 96
+VGPRs: 32
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 23076
+LDS size: 512
+Scratch size: 0
+Subgroups per SIMD: 8
+Combined inputs: 0
+Combined outputs: 0
+Hash: 3482218855
+Instructions: 4264
+Copies: 978
+Branches: 362
+Latency: 243707
+Inverse Throughput: 30463
+VMEM Clause: 267
+SMEM Clause: 188
+Pre-Sched SGPRs: 89
+Pre-Sched VGPRs: 6
+VALU: 1508
+SALU: 1181
+VMEM: 267
+SMEM: 287
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 9373534994121373809
+SGPRs: 64
+VGPRs: 24
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 1888
+LDS size: 512
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 1004641302
+Instructions: 344
+Copies: 67
+Branches: 29
+Latency: 120642
+Inverse Throughput: 12064
+VMEM Clause: 24
+SMEM Clause: 13
+Pre-Sched SGPRs: 39
+Pre-Sched VGPRs: 11
+VALU: 121
+SALU: 89
+VMEM: 24
+SMEM: 20
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 13382331465449954174
+SGPRs: 48
+VGPRs: 64
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 2968
+LDS size: 512
+Scratch size: 0
+Subgroups per SIMD: 4
+Combined inputs: 0
+Combined outputs: 0
+Hash: 4054730710
+Instructions: 568
+Copies: 60
+Branches: 17
+Latency: 2734
+Inverse Throughput: 1818
+VMEM Clause: 26
+SMEM Clause: 1
+Pre-Sched SGPRs: 35
+Pre-Sched VGPRs: 62
+VALU: 435
+SALU: 28
+VMEM: 60
+SMEM: 2
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 17096914415681151254
+SGPRs: 48
+VGPRs: 24
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 1260
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 3234347247
+Instructions: 225
+Copies: 10
+Branches: 2
+Latency: 1889
+Inverse Throughput: 967
+VMEM Clause: 6
+SMEM Clause: 5
+Pre-Sched SGPRs: 23
+Pre-Sched VGPRs: 9
+VALU: 159
+SALU: 42
+VMEM: 6
+SMEM: 10
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 11431716947075315608
+SGPRs: 32
+VGPRs: 20
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 312
+LDS size: 0
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 1214178053
+Instructions: 60
+Copies: 5
+Branches: 1
+Latency: 654
+Inverse Throughput: 147
+VMEM Clause: 2
+SMEM Clause: 1
+Pre-Sched SGPRs: 17
+Pre-Sched VGPRs: 12
+VALU: 44
+SALU: 1
+VMEM: 7
+SMEM: 4
+VOPD: 0
+********************
+
+
+
+Compute Shader:
+*** SHADER STATS ***
+Driver pipeline hash: 620037194824340622
+SGPRs: 64
+VGPRs: 24
+Spilled SGPRs: 0
+Spilled VGPRs: 0
+Code size: 2080
+LDS size: 512
+Scratch size: 0
+Subgroups per SIMD: 10
+Combined inputs: 0
+Combined outputs: 0
+Hash: 158066759
+Instructions: 374
+Copies: 73
+Branches: 29
+Latency: 125250
+Inverse Throughput: 15484
+VMEM Clause: 24
+SMEM Clause: 13
+Pre-Sched SGPRs: 39
+Pre-Sched VGPRs: 11
+VALU: 145
+SALU: 95
+VMEM: 24
+SMEM: 20
+VOPD: 0
+********************
+
+
+Vulkan0: gdp_step, output, 40 tokens              nmse 4.54e-14: OK
+Vulkan0: gdp_step, convolution state              nmse 0.00e+00: OK
+Vulkan0: gdp_step, matrix state                   nmse 2.25e-14: OK
+Vulkan0: hc_read, tokens 1                        nmse 2.39e-15: OK
+Vulkan0: hc_write, tokens 1                       nmse 1.97e-15: OK
+Vulkan0: hc_read, tokens 2                        nmse 2.22e-15: OK
+Vulkan0: hc_write, tokens 2                       nmse 2.16e-15: OK
+Vulkan0: hc_read, tokens 33                       nmse 3.59e-15: OK
+Vulkan0: hc_write, tokens 33                      nmse 2.14e-15: OK
+0 of 9 failed
+### exit 0 2026-12-30 08:02:15

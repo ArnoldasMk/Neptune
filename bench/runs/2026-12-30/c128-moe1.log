@@ -1,0 +1,33 @@
+### 2026-12-29 18:08:28 wt/c128/build/bin/test-moe-cache-ops
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon RX Vega (RADV VEGA10) (radv) | uma: 0 | rebar: 0 | fp16: 1 | bf16: 0 | fp8: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 0 | matrix cores: none
+ggml_vulkan: codegen: on (shaderc)
+Vulkan0 (AMD Radeon RX Vega (RADV VEGA10))
+  fill: type=f32, ne=[10,3,12], dim=2, n_src=20, n_fill=8: OK
+  fill: type=f32, ne=[7,10,1], dim=1, n_src=5, n_fill=4: OK
+  fill: type=f32, ne=[3,5,9], dim=2, n_src=16, n_fill=9: OK
+  fill: type=q4_0, ne=[64,6,9], dim=2, n_src=16, n_fill=6: OK
+  cache: n_expert=16, n_layer=2, n_slots=12, n_used=4, n_tokens=1, n_banks=1, n_caches=1: OK
+  cache: n_expert=16, n_layer=2, n_slots=12, n_used=4, n_tokens=3, n_banks=1, n_caches=1: OK
+  cache: n_expert=64, n_layer=3, n_slots=24, n_used=8, n_tokens=1, n_banks=3, n_caches=1: OK
+  cache: n_expert=64, n_layer=1, n_slots=40, n_used=8, n_tokens=4, n_banks=2, n_caches=1: OK
+  cache: n_expert=300, n_layer=1, n_slots=16, n_used=8, n_tokens=2, n_banks=1, n_caches=1: OK
+  cache: n_expert=300, n_layer=1, n_slots=70, n_used=8, n_tokens=8, n_banks=3, n_caches=1: OK
+  cache: n_expert=8, n_layer=2, n_slots=8, n_used=4, n_tokens=4, n_banks=1, n_caches=1: OK
+  cache: n_expert=16, n_layer=2, n_slots=12, n_used=4, n_tokens=2, n_banks=1, n_caches=2: OK
+  cache: n_expert=64, n_layer=2, n_slots=24, n_used=8, n_tokens=1, n_banks=3, n_caches=2: OK
+  cache: n_expert=16, n_layer=2, n_slots=12, n_used=4, n_tokens=1, n_banks=1, n_caches=1, share=32768/65536, n_zero=4: OK
+  cache: n_expert=64, n_layer=3, n_slots=24, n_used=8, n_tokens=1, n_banks=3, n_caches=1, share=16384/65536, n_zero=8: OK
+  cache: n_expert=64, n_layer=1, n_slots=40, n_used=8, n_tokens=4, n_banks=2, n_caches=1, share=32768/65536, n_zero=8: OK
+  cache: n_expert=300, n_layer=1, n_slots=16, n_used=8, n_tokens=2, n_banks=1, n_caches=1, share=58982/65536, n_zero=2: OK
+  cache: n_expert=300, n_layer=1, n_slots=70, n_used=8, n_tokens=8, n_banks=3, n_caches=1, share=65536/65536, n_zero=8: OK
+  cache: n_expert=16, n_layer=2, n_slots=12, n_used=4, n_tokens=2, n_banks=1, n_caches=2, share=49152/65536, n_zero=4: OK
+  host call: n_per_row=64, n_rows=8, rows=1: OK
+  host call: n_per_row=301, n_rows=5, rows=1: OK
+  host call: n_per_row=2048, n_rows=16, rows=1: OK
+  host call: n_per_row=96, n_rows=3, rows=0: OK
+  1 of 24 not supported
+CPU (AMD Ryzen Threadripper 2990WX 32-Core Processor)
+  24 of 24 not supported
+23 passed, 0 failed
+### exit 0 2026-12-29 18:08:29

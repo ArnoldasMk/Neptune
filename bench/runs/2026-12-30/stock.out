@@ -1,0 +1,11 @@
+12:45 sk-best |  120000 gen 9.77 tok/s min 9.71 max 9.82 n=2 new 4 kept 120000 other 3.4 | 120000 prompt 112.21 tok/s min 111.79 max 112.63 n=2 new 2048 kept 120000 other 2.3 |
+12:47 sk-ours |  120000 gen 24.65 tok/s min 20.73 max 28.57 n=2 new 4 kept 120000 other 2.2 | 120000 prompt 252.81 tok/s min 251.60 max 254.01 n=2 new 2048 kept 120000 other 2.3 |
+12:48 sk-best |  120000 gen 9.22 tok/s min 9.08 max 9.35 n=2 new 4 kept 120000 other 2.3 | 120000 prompt 111.89 tok/s min 111.53 max 112.25 n=2 new 2048 kept 120000 other 2.2 |
+12:50 sk-ours |  120000 gen 24.60 tok/s min 20.51 max 28.69 n=2 new 4 kept 120000 other 2.0 | 120000 prompt 252.55 tok/s min 251.28 max 253.81 n=2 new 2048 kept 120000 other 2.2 |
+12:51 sk-best |  120000 gen 9.22 tok/s min 9.09 max 9.36 n=2 new 4 kept 120000 other 2.5 | 120000 prompt 112.02 tok/s min 111.48 max 112.55 n=2 new 2048 kept 120000 other 2.2 |
+12:53 sk-ours |  120000 gen 24.72 tok/s min 20.61 max 28.83 n=2 new 4 kept 120000 other 1.7 | 120000 prompt 252.71 tok/s min 251.17 max 254.26 n=2 new 2048 kept 120000 other 2.2 |
+12:54 sk-best |  120000 gen 9.25 tok/s min 9.05 max 9.45 n=2 new 4 kept 120000 other 2.2 | 120000 prompt 112.03 tok/s min 111.61 max 112.45 n=2 new 2048 kept 120000 other 2.1 |
+12:56 sk-ours |  120000 gen 24.53 tok/s min 20.52 max 28.54 n=2 new 4 kept 120000 other 1.9 | 120000 prompt 252.72 tok/s min 251.75 max 253.68 n=2 new 2048 kept 120000 other 2.3 |
+12:57 sk-best |  120000 gen 9.36 tok/s min 9.15 max 9.57 n=2 new 4 kept 120000 other 2.3 | 120000 prompt 111.97 tok/s min 111.65 max 112.28 n=2 new 2048 kept 120000 other 2.2 |
+12:59 sk-ours |  120000 gen 24.55 tok/s min 20.48 max 28.61 n=2 new 4 kept 120000 other 2.1 | 120000 prompt 252.71 tok/s min 251.94 max 253.48 n=2 new 2048 kept 120000 other 2.5 |
+ALLDONE
