@@ -132,5 +132,5 @@ One small task (three bugs, then a new method with a test), 3 rounds with thinki
 | | First request | Requests | Time for both steps |
 |---|---|---|---|
 | pi without extensions and skills (`pi-nano`) | 1,300 tokens | 8 to 9 | 63 to 73 s |
-| dsh, headless profile without other plugins | 6,100 tokens | 16 to 19 | 101 to 150 s |
+| dsh, headless profile without other plugins | 6,100 tokens | 16 to 21 | 101 to 150 s |
 | pi with all extensions of the user | 12,000 tokens | 25 to 39 | 232 to 282 s |
