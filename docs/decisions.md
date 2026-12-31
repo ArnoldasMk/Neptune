@@ -122,3 +122,15 @@ Micro-batch 3328 gives 436 to 439 tok/s, which is not worth the VRAM. In `gdp_sc
 A restart was checked with probabilities (60000 tokens): the KL divergence after it is 0.0002 to 0.0005, the same as for a repeated question without a restart.
 
 `bench/deep.py` repeated a disturbed prompt run without going back to the depth first, so the server had all tokens and the result was about 24 tok/s. Fixed. 10 such rows are in `results-deep.csv` (`new_n` 4).
+
+Fan curve in LACT, edge sensor: 40: 0.3, 50: 0.4, 58: 0.65, 64: 0.85, 70: 1.0 (before: 50: 0.35, 60: 0.5, 74: 0.8, 85: 1.0). `bench/reuse.py 60000` with the limit of 85 C: 30 -> 2 pauses, first question 135 -> 120 s, hottest junction 86 C, 4400 rpm.
+
+## Agents with this model
+
+One small task (three bugs, then a new method with a test), 3 rounds with thinking `high`, 2 for pi without extensions. All results were correct.
+
+| | First request | Requests | Time for both steps |
+|---|---|---|---|
+| pi without extensions and skills (`pi-nano`) | 1,300 tokens | 8 to 9 | 63 to 73 s |
+| dsh, headless profile without other plugins | 6,100 tokens | 16 to 19 | 101 to 150 s |
+| pi with all extensions of the user | 12,000 tokens | 25 to 39 | 232 to 282 s |

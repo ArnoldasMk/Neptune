@@ -4,8 +4,9 @@ Second overnight run, 30 December 2026. New hard requirement: 128K context. Targ
 Everything is merged into `neptune` (main folder) and tagged `neptune-128k-v1`. Nothing pushed. `wt/stock` is llama.cpp b13638 without changes,
 `wt/bin-serve` the frozen build that `bench/serve.sh` and the benchmarks use. The user ended the optimising: about 28 tok/s is accepted.
 
-Third run, 31 December: branch `phase6-packed-prompt` (`wt/p6`, frozen build `wt/bin-p6i`), not merged. Prompts 250 -> 429, generation 29 -> 33 tok/s at 120K, see the end of `docs/decisions.md`.
-To use it before a merge: `NEPTUNE_TREE=../bin-p6i wt/p6/bench/serve.sh`. After a merge: `bench/freeze.sh . serve`.
+Third run, 31 December: prompts 250 -> 429, generation 29 -> 33 tok/s at 120K, see the end of `docs/decisions.md`. Merged into `neptune`, not pushed.
+`neptune.service` (systemd user unit, copy in `bench/service/`) runs `bench/serve.sh` on port 8080 from boot. It runs the frozen build `wt/bin-serve`, the one before is `wt/bin-serve-old`.
+Stop it before any benchmark: `systemctl --user stop neptune`. `polystrata-qwen4.service` no longer starts at boot, the two units stop each other.
 
 ## Done
 

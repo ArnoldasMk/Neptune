@@ -1,0 +1,28 @@
+# Mistral 5 Nano (NemoChonk) with llama.cpp from ~/projektai/Neptune, OpenAI API on 127.0.0.1:8080, 128K context, one chat at a time.
+# Tailscale forwards port 8080, so dsh on dellas uses http://100.64.0.1:8080/v1. All model settings are in bench/serve.sh.
+#
+#   systemctl --user start|stop|restart|status neptune
+#   journalctl --user -u neptune -f
+#   systemctl --user disable neptune                 (no start at boot)
+#
+# Needs almost all VRAM of the Vega: starting it stops polystrata-qwen4 and the other way round.
+[Unit]
+Description=Neptune: Mistral 5 Nano on 127.0.0.1:8080
+Conflicts=polystrata-qwen4.service
+After=polystrata-qwen4.service
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projektai/Neptune
+# /home has little space left: 20 GB for saved chats instead of 40
+ExecStart=%h/projektai/Neptune/bench/serve.sh --alias mistral-5-nano --cache-disk-max-size 20480
+# saves the current chat on a clean stop
+KillSignal=SIGINT
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=default.target
