@@ -1196,6 +1196,7 @@ struct llama_moe_cache::impl {
         ggml_neptune_moe_free_t  fused_free  = nullptr;
         ggml_neptune_moe_begin_t fused_begin = nullptr;
         ggml_custom_op_t         fused_run   = nullptr;
+        ggml_neptune_moe_compute_t fused_compute = nullptr; // threads of its own, nullptr: those of the backend
         ggml_context_ptr         fused_ctx;
         ggml_backend_buffer_ptr  fused_buf;
         ggml_cgraph *            fused_graph = nullptr; // one node that calls fused_run on all threads
@@ -2028,6 +2029,11 @@ struct llama_moe_cache::impl {
         hp.fused_free  = (ggml_neptune_moe_free_t)  ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_free");
         hp.fused_begin = (ggml_neptune_moe_begin_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_begin");
         hp.fused_run   = (ggml_custom_op_t)         ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_run");
+        // LLAMA_MOE_CACHE_OWN_THREADS=0 uses the threads of the CPU backend
+        const char * env_own = getenv("LLAMA_MOE_CACHE_OWN_THREADS");
+        if (env_own == nullptr || atoi(env_own) != 0) {
+            hp.fused_compute = (ggml_neptune_moe_compute_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_compute");
+        }
         if (fused_new == nullptr || hp.fused_free == nullptr || hp.fused_begin == nullptr || hp.fused_run == nullptr) {
             return false;
         }
@@ -2487,7 +2493,8 @@ struct llama_moe_cache::impl {
         if (p.fused) {
             hp.fused_begin(hp.fused, &p.fused_layer, p.fused_x, host_ids, p.n_ids/p.fused_tokens, p.fused_tokens, (float *) (hp.base + hp.off_result));
         }
-        const auto status = ggml_backend_graph_compute(hp.backend.get(), p.fused ? hp.fused_graph : p.graph);
+        const bool done = p.fused && hp.fused_compute != nullptr && hp.fused_compute(hp.fused, n_threads);
+        const auto status = done ? GGML_STATUS_SUCCESS : ggml_backend_graph_compute(hp.backend.get(), p.fused ? hp.fused_graph : p.graph);
         if (prof > 0) {
             static int     n_calls = 0;
             static size_t  n_exp   = 0;

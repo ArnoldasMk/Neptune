@@ -7,10 +7,12 @@
 #include "../ggml/src/ggml-cpu/neptune.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <thread>
 #include <vector>
 
 struct result {
@@ -176,7 +178,13 @@ static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double
         std::vector<float> ref(ggml_nelements(out)), res(ref.size(), -7.0f);
         ggml_backend_tensor_get(out, ref.data(), 0, ggml_nbytes(out));
         ggml_neptune_moe_begin(m, &l, xd.data(), id.data(), n_used, n_tokens, res.data());
-        ggml_backend_graph_compute(cpu, g1);
+        if (t == 7 && n_threads == 5) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30)); // longer than the threads of the state wait in a loop
+        }
+        // the threads of the state, also with a changed number, and those of the backend
+        if (t % 4 == 3 || !ggml_neptune_moe_compute(m, t < 12 ? n_threads : n_threads + 1)) {
+            ggml_backend_graph_compute(cpu, g1);
+        }
         for (int i = 0; i < n_used*n_tokens; i++) {
             for (int j = 0; j < n_in; j++) {
                 const float want = id[i] < 0 ? -7.0f : ref[i*n_in + j]; // rows of other experts are not touched

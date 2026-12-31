@@ -23,7 +23,7 @@ int main(int argc, char ** argv) {
         for (int k = 0; k < 9; k++) {
             cb.begin(vk::CommandBufferBeginInfo()); cb.resetQueryPool(qp, 0, 2); cb.bindPipeline(vk::PipelineBindPoint::eCompute, pipe); cb.writeTimestamp(vk::PipelineStageFlagBits::eComputeShader, qp, 0);
             for (int i = 0; i < N; i++) {
-                struct { uint64_t a; uint32_t l; } pc { a + uint64_t(i % 16) * (4u << 20), loops }; cb.pushConstants(pl, vk::ShaderStageFlagBits::eCompute, 0, 12, &pc); cb.dispatch(groups, 1, 1);
+                struct { uint64_t a; uint32_t l; } pc { a + (argc > 4 ? 0 : uint64_t(i % 16) * (4u << 20)), loops }; cb.pushConstants(pl, vk::ShaderStageFlagBits::eCompute, 0, 12, &pc); cb.dispatch(groups, 1, 1);
                 auto ac = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite; auto st = vk::PipelineStageFlagBits::eComputeShader | vk::PipelineStageFlagBits::eTransfer;
                 if (barrier || i % 16 == 15) cb.pipelineBarrier(st, st, {}, vk::MemoryBarrier(ac, ac), {}, {});
             }

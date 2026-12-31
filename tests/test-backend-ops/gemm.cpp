@@ -2068,6 +2068,16 @@ void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 3, n, 1, {1, 1}, {1, 1})); // write
     }
 
+    // NemoChonk decode, one token: the dense products with the types that the weights could have
+    for (ggml_type type : {GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_Q4_K, GGML_TYPE_MXFP4}) {
+        for (auto mk : {std::array<int64_t, 2>{262144, 3072}, {9216, 3072}, {4608, 3072}, {4096, 3072}, {3072, 4096}, {3072, 3072}, {1536, 3072}, {3072, 1536}, {768, 3072}, {3072, 768}}) {
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, mk[0], 1, mk[1], {1, 1}, {1, 1}));
+        }
+    }
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0}) {
+        test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 512, 1, 3072, {1, 1}, {1, 1}));
+    }
+
     // hyper-connection stream mixes: 3 streams, 3072 features, 512 tokens
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32, GGML_TYPE_F32, 1, 3072*512, 3, {1, 1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32, GGML_TYPE_F32, 3, 3072*512, 3, {1, 1}, {1, 1}));

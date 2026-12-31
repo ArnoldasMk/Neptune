@@ -57,9 +57,13 @@ void ggml_neptune_moe_begin(struct ggml_neptune_moe * m, const struct ggml_neptu
 // called by all threads after begin, has the type of ggml_custom_op_t: userdata is the ggml_neptune_moe
 void ggml_neptune_moe_run(struct ggml_tensor * dst, int ith, int nth, void * userdata);
 
+// computes the call of begin with n_threads threads that belong to m. false if it cannot, then ggml_neptune_moe_run must be called by other threads
+bool ggml_neptune_moe_compute(struct ggml_neptune_moe * m, int n_threads);
+
 typedef struct ggml_neptune_moe * (*ggml_neptune_moe_new_t)(int n_nodes, const void * node_cpus);
 typedef void (*ggml_neptune_moe_free_t)(struct ggml_neptune_moe * m);
 typedef void (*ggml_neptune_moe_begin_t)(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const float * x, const int32_t * ids, int n_used, int n_tokens, float * out);
+typedef bool (*ggml_neptune_moe_compute_t)(struct ggml_neptune_moe * m, int n_threads);
 
 // for tests: overrides GGML_NEPTUNE_MXFP4 and GGML_NEPTUNE_PREFETCH, -1 reads them from the environment again
 GGML_BACKEND_API void ggml_neptune_mxfp4_set(int enabled, int prefetch);

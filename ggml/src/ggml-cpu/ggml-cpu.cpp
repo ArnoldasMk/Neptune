@@ -772,6 +772,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     if (strcmp(name, "ggml_neptune_moe_run") == 0) {
         return (void *) ggml_neptune_moe_run;
     }
+    if (strcmp(name, "ggml_neptune_moe_compute") == 0) {
+        return (void *) ggml_neptune_moe_compute;
+    }
     if (strcmp(name, "ggml_backend_set_n_threads") == 0) {
         ggml_backend_set_n_threads_t fct = ggml_backend_cpu_set_n_threads;
         return (void *)fct;
