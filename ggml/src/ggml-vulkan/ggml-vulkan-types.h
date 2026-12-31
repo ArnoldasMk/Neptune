@@ -1159,6 +1159,9 @@ struct vk_device_struct {
     vk_pipeline pipeline_gated_linear_attn_f32;
     vk_pipeline pipeline_lightning_indexer_f32[GGML_TYPE_COUNT];
     vk_pipeline pipeline_lightning_indexer_few_f32[GGML_TYPE_COUNT];
+    vk_pipeline pipeline_lightning_indexer_wave_q8_0;
+    vk_pipeline pipeline_expert_up_act_wave;   // see ggml_internal_expert_mul
+    vk_pipeline pipeline_expert_down_f16_wave;
     vk_pipeline pipeline_topk_ordered_f32;
     // [size_idx][kda][replay] where size_idx: 0=d16, 1=d32, 2=d64, 3=d128
     vk_pipeline pipeline_gated_delta_net[4][2][2];
@@ -1210,6 +1213,8 @@ struct vk_device_struct {
     vk_pipeline pipeline_cache_fill_v4;
     vk_pipeline pipeline_cache_fill_u32;
     vk_pipeline pipeline_gdp_step;
+    vk_pipeline pipeline_gdp_prep;
+    vk_pipeline pipeline_gdp_scan;
     vk_pipeline pipeline_cell_mask;
     vk_pipeline pipeline_cell_mask_prefix;
     vk_pipeline pipeline_hc_read;

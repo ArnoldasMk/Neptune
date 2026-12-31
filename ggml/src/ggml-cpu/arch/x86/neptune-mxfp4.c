@@ -30,6 +30,7 @@
 #include <immintrin.h>
 #include <math.h>
 #if defined(__linux__)
+#include <pthread.h>
 #include <sched.h>
 #endif
 #include <stdatomic.h>
@@ -221,6 +222,8 @@ struct ggml_neptune_moe {
 
     struct neptune_col x[GGML_NEPTUNE_MAX_TOKENS];
     struct neptune_col h[GGML_NEPTUNE_MAX_USED]; // by row of the result
+
+    struct neptune_pool * pool; // see ggml_neptune_moe_compute
 };
 
 struct ggml_neptune_moe * ggml_neptune_moe_new(int n_nodes, const void * node_cpus) {
@@ -240,8 +243,128 @@ struct ggml_neptune_moe * ggml_neptune_moe_new(int n_nodes, const void * node_cp
     return m;
 }
 
+#if defined(__linux__)
+// Threads of the expert chain. The pool of ggml sets the CPUs of its threads again for each graph, so they lose their node, and it needs
+// 100 us to start. These threads keep their node and wait in a loop for the next call. Without calls they sleep.
+#define NEPTUNE_SPIN 30000000ull // cycles of the time stamp counter before a thread sleeps, about 10 ms
+
+struct neptune_worker {
+    struct ggml_neptune_moe * m;
+    int       ith;
+    pthread_t thread;
+};
+
+struct neptune_pool {
+    _Alignas(64) atomic_int call;     // number of the last call
+    _Alignas(64) atomic_int left;     // threads that are not finished
+    _Alignas(64) atomic_int sleepers;
+    atomic_bool     stop;
+    pthread_mutex_t mutex;
+    pthread_cond_t  cond;
+    int             n_threads;
+    struct neptune_worker workers[];
+};
+
+static void * neptune_worker_main(void * arg) {
+    const struct neptune_worker * w = arg;
+    struct neptune_pool * pool = w->m->pool;
+    for (int seen = 0; ; seen++) {
+        for (const uint64_t t0 = __rdtsc(); atomic_load_explicit(&pool->call, memory_order_acquire) == seen && __rdtsc() - t0 < NEPTUNE_SPIN; ) {
+            _mm_pause();
+        }
+        if (atomic_load(&pool->call) == seen) {
+            pthread_mutex_lock(&pool->mutex);
+            atomic_fetch_add(&pool->sleepers, 1);
+            while (atomic_load(&pool->call) == seen) {
+                pthread_cond_wait(&pool->cond, &pool->mutex);
+            }
+            atomic_fetch_sub(&pool->sleepers, 1);
+            pthread_mutex_unlock(&pool->mutex);
+        }
+        if (atomic_load(&pool->stop)) {
+            return NULL;
+        }
+        ggml_neptune_moe_run(NULL, w->ith, pool->n_threads, w->m);
+        atomic_fetch_sub_explicit(&pool->left, 1, memory_order_release);
+    }
+}
+
+static void neptune_pool_call(struct neptune_pool * pool) {
+    atomic_fetch_add(&pool->call, 1);
+    if (atomic_load(&pool->sleepers) > 0) {
+        pthread_mutex_lock(&pool->mutex);
+        pthread_cond_broadcast(&pool->cond);
+        pthread_mutex_unlock(&pool->mutex);
+    }
+}
+
+static void neptune_pool_free(struct ggml_neptune_moe * m) {
+    struct neptune_pool * pool = m->pool;
+    if (pool == NULL) {
+        return;
+    }
+    atomic_store(&pool->stop, true);
+    neptune_pool_call(pool);
+    for (int i = 0; i < pool->n_threads; i++) {
+        pthread_join(pool->workers[i].thread, NULL);
+    }
+    pthread_mutex_destroy(&pool->mutex);
+    pthread_cond_destroy(&pool->cond);
+    ggml_aligned_free(pool, sizeof(*pool) + pool->n_threads*sizeof(struct neptune_worker));
+    m->pool = NULL;
+}
+
+static bool neptune_pool_new(struct ggml_neptune_moe * m, int n_threads) {
+    const size_t size = sizeof(struct neptune_pool) + n_threads*sizeof(struct neptune_worker);
+    struct neptune_pool * pool = ggml_aligned_malloc(size);
+    if (pool == NULL) {
+        return false;
+    }
+    memset(pool, 0, size);
+    pthread_mutex_init(&pool->mutex, NULL);
+    pthread_cond_init(&pool->cond, NULL);
+    m->pool = pool;
+    pool->n_threads = n_threads;
+    for (int i = 0; i < n_threads; i++) {
+        pool->workers[i] = (struct neptune_worker) { .m = m, .ith = i };
+    }
+    for (int i = 0; i < n_threads; i++) {
+        if (pthread_create(&pool->workers[i].thread, NULL, neptune_worker_main, &pool->workers[i]) != 0) {
+            pool->n_threads = i;
+            neptune_pool_free(m);
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
+bool ggml_neptune_moe_compute(struct ggml_neptune_moe * m, int n_threads) {
+#if defined(__linux__)
+    if (m->pool != NULL && m->pool->n_threads != n_threads) {
+        neptune_pool_free(m);
+    }
+    if (m->pool == NULL && !neptune_pool_new(m, n_threads)) {
+        return false;
+    }
+    atomic_store(&m->pool->left, n_threads);
+    neptune_pool_call(m->pool);
+    while (atomic_load_explicit(&m->pool->left, memory_order_acquire) > 0) {
+        _mm_pause();
+    }
+    return true;
+#else
+    (void) m;
+    (void) n_threads;
+    return false;
+#endif
+}
+
 void ggml_neptune_moe_free(struct ggml_neptune_moe * m) {
     if (m != NULL) {
+#if defined(__linux__)
+        neptune_pool_free(m);
+#endif
         ggml_aligned_free(m, sizeof(struct ggml_neptune_moe));
     }
 }
@@ -419,6 +542,7 @@ void ggml_neptune_mxfp4_mul_mat_id(int ith, int nth, struct ggml_tensor * dst, c
 
 struct ggml_neptune_moe * ggml_neptune_moe_new(int n_nodes, const void * node_cpus) { (void) n_nodes; (void) node_cpus; return NULL; }
 void ggml_neptune_moe_free(struct ggml_neptune_moe * m) { (void) m; }
+bool ggml_neptune_moe_compute(struct ggml_neptune_moe * m, int n_threads) { (void) m; (void) n_threads; return false; }
 void ggml_neptune_moe_begin(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const float * x, const int32_t * ids, int n_used, int n_tokens, float * out) {
     (void) m; (void) l; (void) x; (void) ids; (void) n_used; (void) n_tokens; (void) out;
 }

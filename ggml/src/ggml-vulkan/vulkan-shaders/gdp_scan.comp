@@ -1,0 +1,162 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_clustered : require
+
+// ggml_internal_gdp_scan: the state updates of a Gated DeltaProduct layer for all tokens, see gdp_prep.comp for the inputs and gdp_step.comp
+// for one token. Each column of the state is on its own: 16 invocations have 8 rows each, a workgroup has 4 columns of a head. The state has
+// room for 128 columns, but the values have 64: the other columns are always zero. A larger workgroup would have too few registers.
+
+#define D 128 // rows of the state
+#define V 64  // columns
+#define R 3   // updates per token
+#define CH (D + R*D + R*V)
+#define SHARDS 16
+#define ROWS4 (D/SHARDS/4)
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict readonly  buffer RF32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) restrict readonly  buffer RV4  { vec4  v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict writeonly buffer WF32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict buffer F32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) restrict buffer V4  { vec4  v[]; };
+
+layout(push_constant) uniform parameter {
+    uint64_t mixed;  // [CH, T, H]
+    uint64_t beta;   // [H*R, T]
+    uint64_t decay;  // [H, T]
+    uint64_t state;  // [D, D, H], in place
+    uint64_t q;      // [D*H, T]
+    uint64_t k;      // [D*H*R, T]
+    uint64_t val;    // [V*H*R, T]
+    uint64_t conv_s; // [3, D*H + D*H*R + V*H*R], in place
+    uint64_t dst;    // [V*H, T]
+    uint     H;
+    uint     T;
+    float    scale;
+} p;
+
+// invocation of the head
+uint lane() {
+    return gl_WorkGroupID.y*64 + gl_LocalInvocationIndex;
+}
+
+struct token {
+    vec4  q[ROWS4];
+    vec4  k[R*ROWS4];
+    float v[R];
+    float beta[R];
+    float decay;
+};
+
+// one address for each buffer, the rest are constant offsets
+void load_token(const uint t, out token x) {
+    const uint h     = gl_WorkGroupID.x;
+    const uint shard = lane() % SHARDS;
+    const uint col   = lane() / SHARDS;
+    const uint64_t base = p.mixed + uint64_t((h*p.T + t)*CH)*4;
+    RV4  rows = RV4 (base + uint64_t(shard*ROWS4)*16);
+    RF32 vals = RF32(base + uint64_t(D*(1 + R) + col)*4);
+    [[unroll]] for (uint r = 0; r < ROWS4; ++r) {
+        x.q[r] = rows.v[r];
+        [[unroll]] for (uint i = 0; i < R; ++i) {
+            x.k[i*ROWS4 + r] = rows.v[(1 + i)*(D/4) + r];
+        }
+    }
+    [[unroll]] for (uint i = 0; i < R; ++i) {
+        x.v[i]    = vals.v[i*V];
+        x.beta[i] = RF32(p.beta).v[(t*R + i)*p.H + h];
+    }
+    x.decay = RF32(p.decay).v[t*p.H + h];
+}
+
+vec4 s[ROWS4];
+
+// updates the state and stores the result of a token
+void update(const uint t, const token x) {
+    // the decay is part of the first update
+    const float g = exp(x.decay);
+    [[unroll]] for (uint r = 0; r < ROWS4; ++r) {
+        s[r] *= g;
+    }
+    [[unroll]] for (uint i = 0; i < R; ++i) {
+        float kv = 0.0;
+        [[unroll]] for (uint r = 0; r < ROWS4; ++r) {
+            kv += dot(s[r], x.k[i*ROWS4 + r]);
+        }
+        const float delta = (x.v[i] - subgroupClusteredAdd(kv, SHARDS))*x.beta[i];
+        [[unroll]] for (uint r = 0; r < ROWS4; ++r) {
+            s[r] += x.k[i*ROWS4 + r]*delta;
+        }
+    }
+    float o = 0.0;
+    [[unroll]] for (uint r = 0; r < ROWS4; ++r) {
+        o += dot(s[r], x.q[r]);
+    }
+    o = subgroupClusteredAdd(o, SHARDS);
+    if (lane() % SHARDS == 0) {
+        WF32(p.dst).v[(t*p.H + gl_WorkGroupID.x)*V + lane() / SHARDS] = o*p.scale;
+    }
+}
+
+// the last 3 tokens of a channel, before this ubatch if it is shorter
+void update_conv_state(const uint64_t addr, const uint ch, const uint stride, const uint global) {
+    float x[3];
+    [[unroll]] for (uint j = 0; j < 3; ++j) {
+        const int t = int(p.T + j) - 3;
+        x[j] = t < 0 ? F32(p.conv_s).v[(global + ch)*3 + uint(t + 3)] : RF32(addr).v[uint(t)*stride + ch];
+    }
+    [[unroll]] for (uint j = 0; j < 3; ++j) {
+        F32(p.conv_s).v[(global + ch)*3 + j] = x[j];
+    }
+}
+
+void main() {
+    const uint h     = gl_WorkGroupID.x;
+    const uint H     = p.H;
+    const uint shard = lane() % SHARDS;
+    const uint col   = lane() / SHARDS;
+    const uint s_pos = (h*D + col)*(D/4) + shard*ROWS4;
+
+    [[unroll]] for (uint r = 0; r < ROWS4; ++r) {
+        s[r] = V4(p.state).v[s_pos + r];
+    }
+
+    // the loads of the next token come before the updates of this one, so that these hide the latency of the memory
+    token a, b;
+    load_token(0, a);
+    for (uint t = 0; t < p.T; t += 2) {
+        if (t + 1 < p.T) {
+            load_token(t + 1, b);
+        }
+        update(t, a);
+        if (t + 1 >= p.T) {
+            break;
+        }
+        if (t + 2 < p.T) {
+            load_token(t + 2, a);
+        }
+        update(t + 1, b);
+    }
+
+    [[unroll]] for (uint r = 0; r < ROWS4; ++r) {
+        V4(p.state).v[s_pos + r] = s[r];
+    }
+
+    // the 704 channels of the head
+    [[unroll]] for (uint i = lane(); i < CH; i += V*SHARDS) {
+        if (i < D) {
+            update_conv_state(p.q, h*D + i, D*H, 0);
+        } else if (i < D*(1 + R)) {
+            const uint j = i - D;
+            update_conv_state(p.k, ((j/D)*H + h)*D + j%D, D*H*R, D*H);
+        } else {
+            const uint j = i - D*(1 + R);
+            update_conv_state(p.val, ((j/V)*H + h)*V + j%V, V*H*R, D*H*(1 + R));
+        }
+    }
+}

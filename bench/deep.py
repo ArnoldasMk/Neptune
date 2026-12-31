@@ -84,6 +84,7 @@ def main():
         def timed(depth, test, run, tokens, n):
             # a run that other programs disturbed is kept in the CSV and repeated
             for attempt in range(1 if test == "fill" else a.tries):
+                if attempt: ask(text[:depth], 1)   # the server still has the tokens of the disturbed run
                 cool_down(); wait_quiet(5.0, a.max_wait); w0, b0, p0 = time.time(), busy_ticks(), proc_ticks(srv.pid); c = Clocks(); c.start()
                 res = ask(tokens, n); r = record(depth, test, run, res, c.stop(), w0, b0, p0)
                 if r["other_cores"] <= a.max_other: break

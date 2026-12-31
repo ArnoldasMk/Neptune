@@ -1,0 +1,31 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+layout(local_size_x = 64) in;
+layout(buffer_reference, std430) buffer B { uint v[]; };
+layout(push_constant) uniform P { uint64_t a; uint loops; } p;
+// 512 operations of one type per loop, 16 independent chains
+#ifndef T
+#define T vec2
+#endif
+shared T lds[2048];
+void main() {
+    uint x = gl_GlobalInvocationID.x; T acc[16]; T a = T(B(p.a).v[x & 63u], B(p.a).v[x & 31u]), b = T(B(p.a).v[x & 15u], B(p.a).v[x & 7u]);
+    for (uint i = 0; i < 16; i++) acc[i] = T(i, x);
+#ifdef LDS
+    for (uint i = gl_LocalInvocationIndex; i < 2048; i += 64) lds[i] = T(B(p.a).v[i], B(p.a).v[i + 1]);
+    barrier();
+#endif
+    for (uint l = 0; l < p.loops; l++) {
+#ifdef LDS
+        [[unroll]] for (uint j = 0; j < 8; j++) [[unroll]] for (uint i = 0; i < 16; i++) acc[i] = OP(lds[((LANE) * 17 + l * 16 + i + j * 136) & 2047], b, acc[i]);
+#else
+        for (uint j = 0; j < 32; j++) for (uint i = 0; i < 16; i++) acc[i] = OP(acc[i], a, b);
+#endif
+    }
+    T s = T(0); for (uint i = 0; i < 16; i++) s += acc[i];
+    B(p.a).v[gl_GlobalInvocationID.x] += uint(s.x) + uint(s.y);
+}

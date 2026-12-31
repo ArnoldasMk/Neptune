@@ -661,7 +661,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_indexer_top_k(llm_graph_input_
 
 // ops of the device that replace a chain of small nodes (see ggml_internal_op). nullptr if the device of w does not have it
 // LLAMA_NEMOCHONK_FUSED=0 keeps the chains
-ggml_tensor * llama_model_nemochonk::graph::build_fused(const char * id, int64_t ne0, int64_t ne1, ggml_tensor ** args, int n_args, const ggml_tensor * w) const {
+ggml_tensor * llama_model_nemochonk::graph::build_fused(const char * id, int64_t ne0, int64_t ne1, ggml_tensor ** args, int n_args, const ggml_tensor * w, int64_t ne2) const {
     static const char * env = getenv("LLAMA_NEMOCHONK_FUSED");
     if ((env != nullptr && atoi(env) == 0) || w->buffer == nullptr || !loras->empty()) {
         return nullptr;
@@ -672,7 +672,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_fused(const char * id, int64_t
     }
     GGML_ASSERT(n_args <= GGML_MAX_SRC);
     // ggml_custom_4d leaves the last source free
-    ggml_tensor * res = ggml_custom_4d(ctx0, GGML_TYPE_F32, ne0, ne1, 1, 1, args, std::min(n_args, GGML_MAX_SRC - 1), nullptr, 1, const_cast<char *>(id));
+    ggml_tensor * res = ggml_custom_4d(ctx0, GGML_TYPE_F32, ne0, ne1, ne2, 1, args, std::min(n_args, GGML_MAX_SRC - 1), nullptr, 1, const_cast<char *>(id));
     if (n_args == GGML_MAX_SRC) {
         res->src[GGML_MAX_SRC - 1] = args[GGML_MAX_SRC - 1];
     }
@@ -701,9 +701,10 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp, 
     const int64_t channels = h*(d + r*(d + v));
     GGML_ASSERT(ubatch.equal_seqs() && t*s == n_tokens);
 
-    if (t == 1 && s == 1 && cparams.n_rs_seq == 0 && inp->mctx->get_size() == 1 && inp->mctx->get_n_rs() == 1 && inp->mctx->get_rs_z() < 0 &&
-            d == 128 && v == 64 && r == 3 && hparams.ssm_decay_min == 0.0f) {
-        // one token with the only cell: the states are updated in place
+    // one sequence with the only cell: the states are updated in place
+    const bool in_place = s == 1 && cparams.n_rs_seq == 0 && inp->mctx->get_size() == 1 && inp->mctx->get_n_rs() == 1 && inp->mctx->get_rs_z() < 0 &&
+            d == 128 && v == 64 && r == 3 && hparams.ssm_decay_min == 0.0f;
+    if (in_place && t == 1) {
         auto * g = ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, build_lora_mm(l.ssm_alpha, x), l.ssm_dt_b)), l.ssm_a);
         ggml_tensor * args[] = {
             build_lora_mm(l.wq, x), build_lora_mm(l.wk, x), build_lora_mm(l.wv, x), ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, x)), g,
@@ -718,8 +719,32 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp, 
         }
     }
 
-    auto * qkv = ggml_concat(ctx0, build_lora_mm(l.wq, x), build_lora_mm(l.wk, x), 0);
-    qkv = ggml_concat(ctx0, qkv, build_lora_mm(l.wv, x), 0);
+    auto * wq = build_lora_mm(l.wq, x);
+    auto * wk = build_lora_mm(l.wk, x);
+    auto * wv = build_lora_mm(l.wv, x);
+    // LLAMA_NEMOCHONK_SCAN=0 keeps the separate nodes for several tokens
+    static const char * env_scan = getenv("LLAMA_NEMOCHONK_SCAN");
+    if (in_place && t > 1 && (env_scan == nullptr || atoi(env_scan) != 0)) {
+        auto * conv_s = ggml_view_1d(ctx0, inp->mctx->get_r_l(il), hparams.n_embd_r(), 0);
+        auto * state  = ggml_view_1d(ctx0, inp->mctx->get_s_l(il), hparams.n_embd_s(), 0);
+        ggml_tensor * args_prep[] = { wq, wk, wv, l.ssm_conv1d, conv_s };
+        if (ggml_tensor * mixed = build_fused("ggml_internal_gdp_prep", d + r*(d + v), t, args_prep, 5, l.ssm_norm, h)) {
+            auto * g = ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, build_lora_mm(l.ssm_alpha, x), l.ssm_dt_b)), l.ssm_a);
+            ggml_tensor * args[] = { mixed, ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, x)), g, state, wq, wk, wv, conv_s };
+            ggml_tensor * out = build_fused("ggml_internal_gdp_scan", v*h, t, args, 8, l.ssm_norm);
+            GGML_ASSERT(out != nullptr);
+            cb(out, "gdp_scan", il);
+            // no node reads the index of the cell
+            ggml_build_forward_expand(gf, inp->s_copy);
+            out = ggml_mul(ctx0, out, ggml_silu(ctx0, build_lora_mm(l.wg, x)));
+            out = ggml_rms_norm(ctx0, ggml_reshape_3d(ctx0, out, v, h, t), hparams.f_norm_rms_eps);
+            out = ggml_mul(ctx0, ggml_reshape_2d(ctx0, out, v*h, t), l.ssm_norm);
+            return build_lora_mm(l.wo, out);
+        }
+    }
+
+    auto * qkv = ggml_concat(ctx0, wq, wk, 0);
+    qkv = ggml_concat(ctx0, qkv, wv, 0);
     qkv = ggml_reshape_3d(ctx0, qkv, channels, t, s);
     auto * conv  = build_conv_state(inp, inp->mctx->get_r_l(il), qkv, hparams.ssm_d_conv, channels, il);
     auto * mixed = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv, l.ssm_conv1d));

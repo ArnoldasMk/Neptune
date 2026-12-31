@@ -578,6 +578,9 @@ struct test_mul_mat_id : public test_case {
     }
 
     void reinit_perf_iter(ggml_context * ctx) override {
+        if (n >= 1024) {
+            return; // this takes longer than the operation, and the clocks of the device drop meanwhile
+        }
         init_mul_mat_id_ids(ctx, n_mats, skip);
     }
 };
@@ -950,6 +953,22 @@ static const ggml_type other_types[] = {
 #endif
 
 void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    // sizes around the tiles of 256 rows and 64 columns that Vulkan uses for f16 accumulation on GCN
+    for (ggml_type type : {GGML_TYPE_Q8_0, GGML_TYPE_MXFP4}) {
+        for (int64_t k : {64, 128, 192, 768, 4096}) {
+            for (int64_t m : {65, 256, 301, 768}) {
+                for (int64_t n : {65, 100, 128, 200}) {
+                    test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, m, n, k, {1, 1}, {1, 1}));
+                    test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 16, 5, n % 2 == 0, m, n, k));
+                }
+            }
+        }
+        test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 300, 100, 256, {2, 3}, {2, 1}));
+        test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 300, 100, 256, {3, 2}, {1, 2}));
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 8, 3, false, 256, 300, 256, 0, false, true));
+        test_cases.emplace_back(new test_mul_mat_id(type, GGML_TYPE_F32, 64, 4, true, 256, 100, 256, 300, true));
+    }
+
     // tiny inner dimension, e.g. NemoChonk hyper-connection read [3,1], mix [3,3], write [1,3]
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
         for (int64_t k : {1, 2, 3, 5, 8}) {
@@ -2035,11 +2054,28 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
 #endif
 
 void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
+    // NemoChonk prefill with one ubatch of 2044 tokens: experts (up, down) and the largest dense products
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_MXFP4, GGML_TYPE_F32, 512, 10, true, 4096, 2044, 768));
+    test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_MXFP4, GGML_TYPE_F32, 512, 10, false, 768, 2044, 4096));
+    for (auto mk : {std::array<int64_t, 2>{9216, 3072}, {4608, 3072}, {4096, 3072}, {3072, 4096}, {3072, 3072}, {3072, 1536}}) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, mk[0], 2044, mk[1], {1, 1}, {1, 1}));
+    }
+
     // NemoChonk hyper-connection shapes: n = n_embd (3072) x n_tokens (1 = decode, 512 = one prefill ubatch)
     for (int64_t n : {3072, 3072*512}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 1, n, 3, {1, 1}, {1, 1})); // read
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_BF16, GGML_TYPE_F32, 3, n, 3, {1, 1}, {1, 1})); // mix
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,  GGML_TYPE_F32, 3, n, 1, {1, 1}, {1, 1})); // write
+    }
+
+    // NemoChonk decode, one token: the dense products with the types that the weights could have
+    for (ggml_type type : {GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_Q5_K, GGML_TYPE_Q4_K, GGML_TYPE_MXFP4}) {
+        for (auto mk : {std::array<int64_t, 2>{262144, 3072}, {9216, 3072}, {4608, 3072}, {4096, 3072}, {3072, 4096}, {3072, 3072}, {1536, 3072}, {3072, 1536}, {768, 3072}, {3072, 768}}) {
+            test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, mk[0], 1, mk[1], {1, 1}, {1, 1}));
+        }
+    }
+    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_Q8_0}) {
+        test_cases.emplace_back(new test_mul_mat(type, GGML_TYPE_F32, 512, 1, 3072, {1, 1}, {1, 1}));
     }
 
     // hyper-connection stream mixes: 3 streams, 3072 features, 512 tokens

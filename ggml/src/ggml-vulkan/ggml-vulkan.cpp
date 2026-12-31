@@ -4000,6 +4000,36 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         device->matmul_id_tile_selector = device->matmul_tile_selector;
     }
 
+    // GCN without the f16 dot product: a kernel that keeps b in scalar registers takes the place of the large tile
+    if (device->architecture == AMD_GCN && device->fp16 && !device->dot2_f16 && !device->coopmat_support && device->subgroup_ballot && device->subgroup_size == 64 &&
+            device->subgroup_require_full_support && device->properties.limits.maxComputeSharedMemorySize >= 16384 && getenv("GGML_VK_DISABLE_MATMUL_WAVE") == nullptr) {
+        auto const &create_wave = [&](ggml_type type, bool id, const char * name, size_t len, const char * data) {
+            auto & vec = device->pipeline_matmul[{type, GGML_TYPE_F32, id, true, false, GGML_TYPE_F32}];
+            if (vec.size() == 2) {
+                vk_matmul_pipeline_pair pair{};
+                // the rows of a must start and end with a chunk of the shader, other sizes use the medium tile
+                pair.align     = type == GGML_TYPE_MXFP4 ? 128 : 64;
+                pair.unaligned = vec[1].unaligned;
+                pair.aligned   = std::make_shared<vk_pipeline_struct>();
+                vec.push_back(pair);
+            }
+            if (vec.size() == 3) {
+                ggml_vk_create_pipeline(device, vec[2].aligned, name, len, data, "main", id ? mul_mat_id_param_count : 4,
+                    id ? sizeof(vk_mat_mat_id_push_constants) : sizeof(vk_mat_mat_push_constants), { 256, id ? 64u : 128u, 1 }, { id ? 256u : 512u, 256, id ? 64u : 128u }, 1, false, true, 64);
+            }
+        };
+        create_wave(GGML_TYPE_Q8_0,  false, "matmul_wave_q8_0",     matmul_wave_q8_0_len,     matmul_wave_q8_0_data);
+        create_wave(GGML_TYPE_MXFP4, false, "matmul_wave_mxfp4",    matmul_wave_mxfp4_len,    matmul_wave_mxfp4_data);
+        create_wave(GGML_TYPE_Q8_0,  true,  "matmul_id_wave_q8_0",  matmul_id_wave_q8_0_len,  matmul_id_wave_q8_0_data);
+        create_wave(GGML_TYPE_MXFP4, true,  "matmul_id_wave_mxfp4", matmul_id_wave_mxfp4_len, matmul_id_wave_mxfp4_data);
+        ggml_vk_create_pipeline(device, device->pipeline_lightning_indexer_wave_q8_0, "lightning_indexer_wave_q8_0", lightning_indexer_wave_q8_0_len, lightning_indexer_wave_q8_0_data, "main", 5,
+            sizeof(vk_op_lightning_indexer_push_constants), { 1, 1, 1 }, {}, 1, false, true, 64);
+        ggml_vk_create_pipeline(device, device->pipeline_expert_up_act_wave, "expert_up_act_wave_mxfp4", expert_up_act_wave_mxfp4_len, expert_up_act_wave_mxfp4_data, "main", mul_mat_id_param_count,
+            sizeof(vk_mat_mat_id_push_constants), { 256, 64, 1 }, { 256, 256, 64 }, 1, false, true, 64);
+        ggml_vk_create_pipeline(device, device->pipeline_expert_down_f16_wave, "expert_down_f16_wave_mxfp4", expert_down_f16_wave_mxfp4_len, expert_down_f16_wave_mxfp4_data, "main", mul_mat_id_param_count,
+            sizeof(vk_mat_mat_id_push_constants), { 256, 64, 1 }, { 256, 256, 64 }, 1, false, true, 64);
+    }
+
     // mul mat vec
 
     // the number of rows computed per shader depends on GPU model and quant
@@ -4974,6 +5004,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             ggml_vk_create_pipeline(device, device->pipeline_hc_read, "hc_read", hc_read_len, hc_read_data, "main", 1, sizeof(vk_op_hc_read_push_constants), {1, 1, 1}, {12}, 1, true, true); // 12*256 = 3072 columns
             if (device->subgroup_size == 64 && device->subgroup_ballot) {
                 ggml_vk_create_pipeline(device, device->pipeline_gdp_step, "gdp_step", gdp_step_len, gdp_step_data, "main", 1, sizeof(vk_op_gdp_step_push_constants), {1, 1, 1}, {}, 1, true, true, 64);
+                ggml_vk_create_pipeline(device, device->pipeline_gdp_prep, "gdp_prep", gdp_prep_len, gdp_prep_data, "main", 1, sizeof(vk_op_gdp_prep_push_constants), {1, 1, 1}, {}, 1, true, true, 64);
+                ggml_vk_create_pipeline(device, device->pipeline_gdp_scan, "gdp_scan", gdp_scan_len, gdp_scan_data, "main", 1, sizeof(vk_op_gdp_scan_push_constants), {1, 1, 1}, {}, 1, true, true, 64);
             }
         }
         if (device->shader_clock && device->coherent_memory) {
@@ -10023,7 +10055,7 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
     }
 }
 
-static bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst) {
+bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst, const vk_expert_mul * expert) {
     VK_LOG_DEBUG("ggml_vk_mul_mat_id_q_f16((" << src0 << ", name=" << src0->name << ", type=" << src0->type << ", ne0=" << src0->ne[0] << ", ne1=" << src0->ne[1] << ", ne2=" << src0->ne[2] << ", ne3=" << src0->ne[3] << ", nb0=" << src0->nb[0] << ", nb1=" << src0->nb[1] << ", nb2=" << src0->nb[2] << ", nb3=" << src0->nb[3];
     std::cerr << "), (" << src1 << ", name=" << src1->name << ", type=" << src1->type << ", ne0=" << src1->ne[0] << ", ne1=" << src1->ne[1] << ", ne2=" << src1->ne[2] << ", ne3=" << src1->ne[3] << ", nb0=" << src1->nb[0] << ", nb1=" << src1->nb[1] << ", nb2=" << src1->nb[2] << ", nb3=" << src1->nb[3];
     std::cerr << "), (" << ids << ", name=" << ids->name << ", type=" << ids->type << ", ne0=" << ids->ne[0] << ", ne1=" << ids->ne[1] << ", ne2=" << ids->ne[2] << ", ne3=" << ids->ne[3] << ", nb0=" << ids->nb[0] << ", nb1=" << ids->nb[1] << ", nb2=" << ids->nb[2] << ", nb3=" << ids->nb[3];
@@ -10106,24 +10138,24 @@ static bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
     const vk_pipeline & to_fp8 = fp8_quant.pipeline;
 
     const ggml_type quantize_type = to_fp8 ? GGML_TYPE_F8_E4M3 : can_quantize_y ? GGML_TYPE_Q8_1 : GGML_TYPE_COUNT;
-    const ggml_type y_kernel_type = ggml_vk_mul_mat_b_type(ctx, src0->type, src1, f16_type, dst->type,
+    const ggml_type y_kernel_type = expert ? src1->type : ggml_vk_mul_mat_b_type(ctx, src0->type, src1, f16_type, dst->type,
                                         ggml_prec_get_acc(dst), true, quantize_type, prefer_f16_b);
 
     const bool quantize_y_fp8 = y_kernel_type == GGML_TYPE_F8_E4M3;
     const bool quantize_y   = y_kernel_type == GGML_TYPE_Q8_1 || quantize_y_fp8;
     const bool y_f32_kernel = y_kernel_type == GGML_TYPE_F32;
 
-    const std::vector<vk_matmul_pipeline_pair>* mmp_map =
+    const std::vector<vk_matmul_pipeline_pair>* mmp_map = expert ? nullptr :
         ggml_vk_get_mul_mat_mat_pipeline_map(ctx, src0->type, y_kernel_type, ggml_prec_get_acc(dst), true, false, dst->type);
 
-    const bool qx_needs_dequant = mmp_map == nullptr || (x_non_contig && !quantize_y_fp8);
+    const bool qx_needs_dequant = !expert && (mmp_map == nullptr || (x_non_contig && !quantize_y_fp8));
 
     if (qx_needs_dequant) {
         // dequant src0 to f16
         mmp_map = ggml_vk_get_mul_mat_mat_pipeline_map(ctx, f16_type, y_kernel_type, ggml_prec_get_acc(dst), true, false, dst->type);
     }
 
-    GGML_ASSERT(mmp_map != nullptr);
+    GGML_ASSERT(mmp_map != nullptr || expert);
 
     // Coopmat2 MUL_MAT_ID BK specialization constants in ggml_vk_load_shaders are at most 64.
     const uint32_t y_staged_row_stride = ctx->device->coopmat2 && !quantize_y ? ggml_vk_align_size(ne10, 64) : ne10;
@@ -10139,11 +10171,11 @@ static bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
 
     const bool batch_aligned = ggml_vk_matmul_batch_aligned(ctx->device, qx_needs_dequant ? f16_type : src0->type, y_kernel_type,
                                                             ne02, stride_batch_x, ne12, stride_batch_y);
-    const uint32_t kpad = quantize_y ? 0 : ggml_vk_align_size(ne10, ggml_vk_guess_matmul_pipeline_align_map(ctx, *mmp_map, ne01, nei1, true));
+    const uint32_t kpad = quantize_y || expert ? 0 : ggml_vk_align_size(ne10, ggml_vk_guess_matmul_pipeline_align_map(ctx, *mmp_map, ne01, nei1, true));
     const bool aligned = quantize_y_fp8 ? ggml_vk_fp8_a_aligned(ctx->device, src0, fp8_a_index_size) :
                                         !quantize_y && ne10 == kpad && ne01 > 8 && nei1 > 8 && batch_aligned;
 
-    vk_pipeline pipeline = ggml_vk_guess_matmul_pipeline_map(ctx, *mmp_map, ne01, nei1, aligned, true);
+    vk_pipeline pipeline = expert ? expert->pipeline : ggml_vk_guess_matmul_pipeline_map(ctx, *mmp_map, ne01, nei1, aligned, true);
 
     const uint32_t bn = pipeline->wg_denoms[1];
     const uint64_t max_tiles = ggml_vk_mul_mat_id_max_tiles(n_as, nei0 * nei1, bn);
@@ -10389,6 +10421,11 @@ static bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
     vk_matmul_scale scale_info;
     if (dst->type == GGML_TYPE_BF16) {
         scale_info = ggml_vk_matmul_scale_info(ctx, dst, dst->src[3]);
+    }
+    if (expert) {
+        // the places of the push constants that mul_mm_wave.comp reads
+        memcpy(&fp8.stride_scale,        &expert->scale_in,  sizeof(float));
+        memcpy(&fp8.stride_scale_expert, &expert->scale_out, sizeof(float));
     }
     ggml_vk_matmul_id(
         ctx, subctx, pipeline,
@@ -14323,9 +14360,14 @@ void ggml_vk_lightning_indexer(ggml_backend_vk_context * ctx, vk_context& subctx
     static const bool few_enabled = getenv("GGML_VK_DISABLE_INDEXER_FEW") == nullptr;
     const bool     few        = few_enabled && n_tokens <= 3 && n_heads == 4 && k->nb[2] % 4 == 0 && k->nb[3] % 4 == 0 && ggml_vk_tensor_subbuffer(ctx, k).offset % 4 == 0 && q->ne[0] == 128 && q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0 &&
                                 ggml_vk_tensor_subbuffer(ctx, q).offset % 16 == 0 && ctx->device->pipeline_lightning_indexer_few_f32[k->type] != nullptr;
-    const uint32_t n_tiles_kv = CEIL_DIV(n_kv, 64);
-    const uint32_t n_tiles_t  = few ? n_tokens : CEIL_DIV(n_tokens, 8);
-    if (few) {
+    // one workgroup per 256 keys and 16 tokens, see lightning_indexer_wave.comp
+    const bool     wave       = !few && n_tokens >= 16 && n_heads == 4 && k->type == GGML_TYPE_Q8_0 && k->nb[2] % 68 == 0 && k->nb[3] % 68 == 0 && ggml_vk_tensor_subbuffer(ctx, k).offset % 4 == 0 && q->ne[0] == 128 &&
+                                q->nb[1] % 16 == 0 && q->nb[2] % 16 == 0 && q->nb[3] % 16 == 0 && ggml_vk_tensor_subbuffer(ctx, q).offset % 16 == 0 && ctx->device->pipeline_lightning_indexer_wave_q8_0 != nullptr;
+    const uint32_t n_tiles_kv = CEIL_DIV(n_kv, wave ? 256 : 64);
+    const uint32_t n_tiles_t  = few ? n_tokens : CEIL_DIV(n_tokens, wave ? 16 : 8);
+    if (wave) {
+        pipeline = ctx->device->pipeline_lightning_indexer_wave_q8_0;
+    } else if (few) {
         pipeline = ctx->device->pipeline_lightning_indexer_few_f32[k->type];
     }
 

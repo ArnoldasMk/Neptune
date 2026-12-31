@@ -942,6 +942,8 @@ void process_shaders() {
     string_to_spv("cache_fill_v4",  "cache_fill.comp",   {{"UNIT", "uvec4"}, {"UNIT_SIZE", "16"}});
     string_to_spv("cache_fill_u32", "cache_fill.comp",   {{"UNIT", "uint"},  {"UNIT_SIZE", "4"}});
     string_to_spv("gdp_step",       "gdp_step.comp",     {});
+    string_to_spv("gdp_prep",       "gdp_prep.comp",     {});
+    string_to_spv("gdp_scan",       "gdp_scan.comp",     {});
     string_to_spv("cell_mask",      "cell_mask.comp",    {});
     string_to_spv("hc_read",        "hc_read.comp",      {});
     string_to_spv("hc_write",       "hc_write.comp",     {});
@@ -993,6 +995,14 @@ void process_shaders() {
         string_to_spv("lightning_indexer_f32", "lightning_indexer.comp", li_dict, fp16);
         string_to_spv("lightning_indexer_few_f32", "lightning_indexer_few.comp", li_dict, fp16);
     }
+
+    for (const std::string tname : {"q8_0", "mxfp4"}) {
+        string_to_spv("matmul_wave_" + tname, "mul_mm_wave.comp", {{"DATA_A_" + to_uppercase(tname), "1"}});
+        string_to_spv("matmul_id_wave_" + tname, "mul_mm_wave.comp", {{"DATA_A_" + to_uppercase(tname), "1"}, {"MUL_MAT_ID", "1"}});
+    }
+    string_to_spv("lightning_indexer_wave_q8_0", "lightning_indexer_wave.comp", {});
+    string_to_spv("expert_up_act_wave_mxfp4", "mul_mm_wave.comp", {{"DATA_A_MXFP4", "1"}, {"MUL_MAT_ID", "1"}, {"EXPERT_ACT", "1"}});
+    string_to_spv("expert_down_f16_wave_mxfp4", "mul_mm_wave.comp", {{"DATA_A_MXFP4", "1"}, {"MUL_MAT_ID", "1"}, {"DATA_B_F16", "1"}});
 
     string_to_spv("rwkv_wkv7_f32", "wkv7.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
 

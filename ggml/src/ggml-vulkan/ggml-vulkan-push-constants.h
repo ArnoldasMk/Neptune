@@ -1477,6 +1477,21 @@ struct vk_op_gdp_step_push_constants {
     float    scale;
 };
 
+struct vk_op_gdp_prep_push_constants {
+    uint64_t src[5]; // q, k, v, conv, conv_s
+    uint64_t dst;
+    uint32_t H;
+    uint32_t T;
+};
+
+struct vk_op_gdp_scan_push_constants {
+    uint64_t src[8]; // the result of gdp_prep, beta, decay, state, q, k, v, conv_s
+    uint64_t dst;
+    uint32_t H;
+    uint32_t T;
+    float    scale;
+};
+
 struct vk_op_cell_mask_push_constants {
     uint64_t first;
     uint64_t dst;

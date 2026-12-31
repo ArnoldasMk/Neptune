@@ -6,6 +6,8 @@
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +74,71 @@ static ggml_tensor * internal_op(ggml_context * ctx, const char * id, int64_t ne
     return t;
 }
 
+// up, relu(c*tanh(x/c))^2, down of the experts of many tokens: ggml_internal_expert_mul against the nodes. -1: not supported
+static int64_t expert_mul_diff(ggml_backend_t backend, int64_t n_in, int64_t n_ff, int64_t n_as, int64_t n_used, int64_t n_tokens, std::mt19937 & rng) {
+    std::vector<float> res[2];
+    std::vector<uint8_t> w[2];
+    std::vector<float>   x(n_in*n_tokens);
+    std::vector<int32_t> ids;
+    for (float & v : x) { v = std::normal_distribution<float>()(rng); }
+    for (int64_t t = 0; t < n_tokens; ++t) {
+        // some experts get many tokens, some none
+        std::vector<int32_t> e;
+        while ((int64_t) e.size() < n_used) {
+            const int32_t v = (int32_t) (std::pow(std::uniform_real_distribution<double>()(rng), 2.0)*n_as);
+            if (std::find(e.begin(), e.end(), v) == e.end()) { e.push_back(v); }
+        }
+        ids.insert(ids.end(), e.begin(), e.end());
+    }
+    for (int k = 0; k < 2; ++k) {
+        w[k].resize(ggml_row_size(GGML_TYPE_MXFP4, k ? n_ff : n_in)*(k ? n_in : n_ff)*n_as);
+        for (size_t i = 0; i < w[k].size(); ++i) { w[k][i] = i % 17 == 0 ? 118 + rng() % 5 : (uint8_t) rng(); }
+    }
+    const float c = 10.0f;
+    for (int fused = 0; fused < 2; ++fused) {
+        ggml_init_params params = { 32*ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+        ggml_context_ptr ctx(ggml_init(params));
+        ggml_tensor * up   = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_MXFP4, n_in, n_ff, n_as);
+        ggml_tensor * down = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_MXFP4, n_ff, n_in, n_as);
+        ggml_tensor * inp  = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_in, 1, n_tokens);
+        ggml_tensor * sel  = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, n_used, n_tokens);
+        ggml_tensor * out;
+        if (fused) {
+            auto mul = [&](ggml_tensor * a, ggml_tensor * b, ggml_type type, float in, float scale) {
+                ggml_tensor * args[] = { a, b, sel };
+                ggml_tensor * t = ggml_custom_4d(ctx.get(), type, a->ne[1], n_used, n_tokens, 1, args, 3, nullptr, 1, const_cast<char *>("ggml_internal_expert_mul"));
+                memcpy(&t->op_params[GGML_INTERNAL_OP_PARAMS + 0], &in,    sizeof(in));
+                memcpy(&t->op_params[GGML_INTERNAL_OP_PARAMS + 1], &scale, sizeof(scale));
+                return t;
+            };
+            ggml_tensor * h = mul(up, inp, GGML_TYPE_F16, 1.0f/c, c);
+            out = mul(down, h, GGML_TYPE_F32, 0.0f, 0.0f);
+            if (!ggml_backend_supports_op(backend, h) || !ggml_backend_supports_op(backend, out)) {
+                return -1;
+            }
+        } else {
+            ggml_tensor * h = ggml_mul_mat_id(ctx.get(), up, inp, sel);
+            h = ggml_sqr(ctx.get(), ggml_relu(ctx.get(), ggml_scale(ctx.get(), ggml_tanh(ctx.get(), ggml_scale(ctx.get(), h, 1.0f/c)), c)));
+            out = ggml_mul_mat_id(ctx.get(), down, h, sel);
+        }
+        ggml_cgraph * gf = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(gf, out);
+        ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), backend));
+        ggml_backend_tensor_set(up,   w[0].data(), 0, w[0].size());
+        ggml_backend_tensor_set(down, w[1].data(), 0, w[1].size());
+        ggml_backend_tensor_set(inp,  x.data(),    0, ggml_nbytes(inp));
+        ggml_backend_tensor_set(sel,  ids.data(),  0, ggml_nbytes(sel));
+        GGML_ASSERT(ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+        res[fused].resize(ggml_nelements(out));
+        ggml_backend_tensor_get(out, res[fused].data(), 0, ggml_nbytes(out));
+    }
+    int64_t n_diff = 0;
+    for (size_t i = 0; i < res[0].size(); ++i) {
+        n_diff += !std::isfinite(res[1][i]) || res[0][i] != res[1][i];
+    }
+    return n_diff;
+}
+
 int main() {
     ggml_backend_load_all();
     int n_fail = 0, n_test = 0;
@@ -104,6 +171,14 @@ int main() {
                     { t(D*H), t(R*D*H), t(R*V*H), t(R*H), t(H), t(V*H), t(4*CH), t(3*CH), t(D*D*H), t(V*H) }, eps))) {
                 printf("%s: not supported\n", ggml_backend_dev_name(dev));
                 continue;
+            }
+        }
+
+        for (const auto & c : std::vector<std::array<int64_t, 5>> { { 768, 4096, 32, 10, 300 }, { 768, 4096, 64, 10, 1000 }, { 256, 512, 8, 3, 65 }, { 128, 256, 16, 2, 257 } }) {
+            const int64_t n_diff = expert_mul_diff(backend.get(), c[0], c[1], c[2], c[3], c[4], rng);
+            const std::string name = "expert_mul " + std::to_string(c[0]) + "x" + std::to_string(c[1]) + ", " + std::to_string(c[2]) + " experts, " + std::to_string(c[4]) + " tokens";
+            if (n_diff >= 0) {
+                check(name.c_str(), (double) n_diff, 0.0); // the number of values that differ
             }
         }
 
@@ -159,6 +234,56 @@ int main() {
         check("gdp_step, output, 40 tokens", err_out, 1e-9);
         check("gdp_step, convolution state", err_conv, 0.0);
         check("gdp_step, matrix state", err_state, 1e-10);
+
+        // gdp_prep + gdp_scan for several tokens, the states go through all of them
+        {
+            runner e { backend.get(), {} }, f { backend.get(), {} };
+            e.data["conv"]   = a.data["conv"];
+            e.data["conv_s"] = std::vector<float>(3*CH, 0.0f);
+            e.data["state"]  = std::vector<float>(D*D*H, 0.0f);
+            f.data = e.data;
+            for (int64_t T : { 1, 2, 3, 5, 8, 9, 64, 300, 1023 }) {
+                e.data["q"] = rnd(D*H*T, 1.0f); e.data["k"] = rnd(R*D*H*T, 1.0f); e.data["v"] = rnd(R*V*H*T, 1.0f);
+                e.data["beta"] = rnd(R*H*T, 0.2f, 0.5f); e.data["decay"] = rnd(H*T, 0.02f, -0.05f);
+                for (const char * n : { "q", "k", "v", "beta", "decay" }) { f.data[n] = e.data[n]; }
+
+                const auto want = e.run([&](ggml_context * ctx, ggml_cgraph * gf, const auto & in) {
+                    ggml_tensor * qkv = ggml_concat(ctx, ggml_concat(ctx, in("q", { D*H, T }), in("k", { R*D*H, T }), 0), in("v", { R*V*H, T }), 0);
+                    ggml_tensor * conv_s = in("conv_s", { 3, CH });
+                    ggml_tensor * conv = ggml_concat(ctx, conv_s, ggml_cont(ctx, ggml_transpose(ctx, qkv)), 0);
+                    ggml_tensor * mixed = ggml_silu(ctx, ggml_ssm_conv(ctx, conv, in("conv", { 4, CH })));
+                    ggml_build_forward_expand(gf, mixed);
+                    ggml_build_forward_expand(gf, ggml_cpy(ctx, ggml_view_2d(ctx, conv, 3, CH, conv->nb[1], T*4), conv_s));
+                    auto part = [&](int64_t offs, int64_t width, int64_t steps) {
+                        return ggml_view_4d(ctx, mixed, width, H, steps, T, width*4, width*H*4, mixed->nb[1], offs*4);
+                    };
+                    auto l2 = [&](ggml_tensor * x) { return ggml_scale(ctx, ggml_rms_norm(ctx, x, 1e-6f/D), 1.0f/sqrtf(D)); };
+                    ggml_tensor * q = ggml_pad_ext(ctx, l2(part(0, D, 1)), 0, 0, 0, 0, R - 1, 0, 0, 0);
+                    ggml_tensor * k = l2(part(H*D, D, R));
+                    ggml_tensor * v = ggml_pad(ctx, part(H*D*(1 + R), V, R), D - V, 0, 0, 0);
+                    ggml_tensor * g = ggml_pad(ctx, ggml_reshape_3d(ctx, in("decay", { H, T }), H, 1, T), 0, R - 1, 0, 0);
+                    ggml_tensor * state = in("state", { D, D, H });
+                    ggml_tensor * res = ggml_gated_delta_net_ext(ctx, ggml_reshape_4d(ctx, q, D, H, R*T, 1), ggml_reshape_4d(ctx, k, D, H, R*T, 1), ggml_reshape_4d(ctx, v, D, H, R*T, 1),
+                            ggml_reshape_4d(ctx, g, 1, H, R*T, 1), ggml_reshape_4d(ctx, in("beta", { R*H, T }), 1, H, R*T, 1), ggml_reshape_4d(ctx, state, D, D, H, 1), nullptr, nullptr, nullptr, nullptr, false);
+                    ggml_tensor * out = ggml_view_3d(ctx, res, V, H, T, D*4, R*D*H*4, 2*D*H*4);
+                    ggml_build_forward_expand(gf, out);
+                    ggml_build_forward_expand(gf, ggml_cpy(ctx, ggml_view_1d(ctx, res, D*D*H, D*H*R*T*4), ggml_reshape_1d(ctx, state, D*D*H)));
+                    return ggml_cont_2d(ctx, out, V*H, T);
+                }, { "conv_s", "state" });
+
+                const auto got = f.run([&](ggml_context * ctx, ggml_cgraph *, const auto & in) {
+                    ggml_tensor * q = in("q", { D*H, T }), * k = in("k", { R*D*H, T }), * v = in("v", { R*V*H, T }), * conv_s = in("conv_s", { 3*CH });
+                    ggml_tensor * args[] = { q, k, v, in("conv", { 4, CH }), conv_s };
+                    ggml_tensor * mixed = ggml_custom_4d(ctx, GGML_TYPE_F32, CH/H, T, H, 1, args, 5, nullptr, 1, const_cast<char *>("ggml_internal_gdp_prep"));
+                    return internal_op(ctx, "ggml_internal_gdp_scan", V*H, T, { mixed, in("beta", { R*H, T }), in("decay", { H, T }), in("state", { D*D*H }), q, k, v, conv_s }, eps);
+                }, { "conv_s", "state" });
+
+                const std::string name = "gdp_scan, " + std::to_string(T) + " tokens, ";
+                check((name + "output").c_str(),            nmse(want, got), 1e-9);
+                check((name + "convolution state").c_str(), nmse(e.data["conv_s"], f.data["conv_s"]), 0.0);
+                check((name + "matrix state").c_str(),      nmse(e.data["state"], f.data["state"]), 1e-10);
+            }
+        }
 
         for (int64_t n_tokens : { 1, 2, 33 }) {
             const int64_t n_embd = 3072;

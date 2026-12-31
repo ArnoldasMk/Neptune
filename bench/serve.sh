@@ -10,16 +10,18 @@ T=${NEPTUNE_TREE:-wt/bin-serve}; C=${NEPTUNE_CACHE:-$HOME/.cache/neptune}; mkdir
 ngram=(--spec-type ngram-simple --spec-ngram-simple-size-n 20 --spec-ngram-simple-size-m 7)
 args=(); for a in "$@"; do [ "$a" = --no-ngram ] && ngram=() || args+=("$a"); done
 export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.x86_64.json   # the Vega only, not the GTX 960
-# generation: experts on the CPU split over both memory nodes (SPLIT= share of node 0, 0.42 because it has one RAM module less), the GPU waits for them itself
-export LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=${SPLIT:-0.42} GGML_VK_HOST_CALL_EVENTS=2
+# generation: experts on the CPU split over both memory nodes (SPLIT= share of node 0, 0.40 because it has one RAM module less), the GPU waits for them itself
+export LLAMA_MOE_CACHE_FUSED=1 LLAMA_MOE_CACHE_NODE_SPLIT=${SPLIT:-0.40} GGML_VK_HOST_CALL_EVENTS=2
 # prompts: experts streamed on a second queue, attention in chunks, a compute buffer that is not allocated again
 export LLAMA_MOE_CACHE_STREAM=256 LLAMA_NEMOCHONK_ATTN_CHUNK=512 GGML_ALLOC_KEEP_CHUNKS=1
-# context checkpoints also within long messages
-export LLAMA_CHECKPOINT_EVERY=8192
+# generation: experts also in the part of the compute buffer that only prompts use
+export LLAMA_MOE_CACHE_BORROW=8,900
+# context checkpoints also within long messages. A multiple of -ub, as -b is: a batch that is cut makes small chunks, which are slow
+export LLAMA_CHECKPOINT_EVERY=9216
 exec numactl --cpunodebind=0,2 --interleave=0,2 $T/build/bin/llama-server \
   -m models-local/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf \
   -ngl 99 -cmoe -fa on -c 131072 -ctk q8_0 -ctv q8_0 -np 1 --jinja -t 12 --numa numactl \
-  -lm none -ub 2048 --moe-cache-mib 1634 --moe-cache-cpu-share 0.85 \
+  -lm none -b 6144 -ub 3072 --moe-cache-mib 1634 --moe-cache-cpu-share 0.97 \
   --ctx-checkpoints 40 --checkpoint-min-step 4096 --cache-ram 16384 --cache-disk "$C/prompts" --cache-disk-max-size 40960 --slot-save-path "$C/slots/" \
   "${ngram[@]}" \
   --host 127.0.0.1 --port 8080 "${args[@]}"

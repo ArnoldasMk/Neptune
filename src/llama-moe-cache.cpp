@@ -1196,6 +1196,7 @@ struct llama_moe_cache::impl {
         ggml_neptune_moe_free_t  fused_free  = nullptr;
         ggml_neptune_moe_begin_t fused_begin = nullptr;
         ggml_custom_op_t         fused_run   = nullptr;
+        ggml_neptune_moe_compute_t fused_compute = nullptr; // threads of its own, nullptr: those of the backend
         ggml_context_ptr         fused_ctx;
         ggml_backend_buffer_ptr  fused_buf;
         ggml_cgraph *            fused_graph = nullptr; // one node that calls fused_run on all threads
@@ -2013,6 +2014,23 @@ struct llama_moe_cache::impl {
         return true;
     }
 
+    // free memory of a NUMA node and the file cache that it can drop
+    static size_t node_available(int node) {
+        std::ifstream f("/sys/devices/system/node/node" + std::to_string(node) + "/meminfo");
+        std::string line;
+        size_t kib = 0;
+        while (std::getline(f, line)) {
+            for (const char * key : { "MemFree:", "Active(file):", "Inactive(file):" }) {
+                // Node 0 Inactive(file):  1234 kB
+                const size_t pos = line.find(std::string(" ") + key);
+                if (pos != std::string::npos) {
+                    kib += strtoull(line.c_str() + pos + 1 + strlen(key), nullptr, 10);
+                }
+            }
+        }
+        return kib*1024;
+    }
+
     // Neptune: LLAMA_MOE_CACHE_FUSED=1 computes the CPU part of single tokens as one operation instead of seven graph nodes, on experts
     // that are split by rows over the NUMA nodes: the threads of a node read local memory (ggml-cpu/neptune.h).
     // LLAMA_MOE_CACHE_NODE_SPLIT=F is the share of the rows on the first node (default 0.5), for nodes of different speed.
@@ -2028,6 +2046,11 @@ struct llama_moe_cache::impl {
         hp.fused_free  = (ggml_neptune_moe_free_t)  ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_free");
         hp.fused_begin = (ggml_neptune_moe_begin_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_begin");
         hp.fused_run   = (ggml_custom_op_t)         ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_run");
+        // LLAMA_MOE_CACHE_OWN_THREADS=0 uses the threads of the CPU backend
+        const char * env_own = getenv("LLAMA_MOE_CACHE_OWN_THREADS");
+        if (env_own == nullptr || atoi(env_own) != 0) {
+            hp.fused_compute = (ggml_neptune_moe_compute_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_compute");
+        }
         if (fused_new == nullptr || hp.fused_free == nullptr || hp.fused_begin == nullptr || hp.fused_run == nullptr) {
             return false;
         }
@@ -2148,7 +2171,13 @@ struct llama_moe_cache::impl {
             }
             hp.arenas.push_back(a);
             const unsigned long mask = 1ul << nodes[i];
-            if (syscall(SYS_mbind, a.mem, a.size, 1 /* MPOL_PREFERRED */, &mask, 64, 0) != 0) {
+            // The file cache does not make room for a preferred node, the pages go to another node. A bound node drops its file cache first,
+            // but it must have enough of it: the kernel ends the process if the node is full
+            const bool fits = node_available(nodes[i]) >= a.size + (4ull << 30);
+            if (!fits) {
+                LLAMA_LOG_WARN("%s: node %d has not enough free memory for its %.1f GiB of experts, the CPU part gets slower\n", __func__, nodes[i], a.size/1024.0/1024.0/1024.0);
+            }
+            if (syscall(SYS_mbind, a.mem, a.size, fits ? 2 /* MPOL_BIND */ : 1 /* MPOL_PREFERRED */, &mask, 64, 0) != 0) {
                 LLAMA_LOG_WARN("%s: mbind failed for node %d, the pages go where the memory policy puts them\n", __func__, nodes[i]);
             }
             if (env_thp != nullptr && atoi(env_thp) != 0) {
@@ -2487,7 +2516,8 @@ struct llama_moe_cache::impl {
         if (p.fused) {
             hp.fused_begin(hp.fused, &p.fused_layer, p.fused_x, host_ids, p.n_ids/p.fused_tokens, p.fused_tokens, (float *) (hp.base + hp.off_result));
         }
-        const auto status = ggml_backend_graph_compute(hp.backend.get(), p.fused ? hp.fused_graph : p.graph);
+        const bool done = p.fused && hp.fused_compute != nullptr && hp.fused_compute(hp.fused, n_threads);
+        const auto status = done ? GGML_STATUS_SUCCESS : ggml_backend_graph_compute(hp.backend.get(), p.fused ? hp.fused_graph : p.graph);
         if (prof > 0) {
             static int     n_calls = 0;
             static size_t  n_exp   = 0;
@@ -3549,6 +3579,44 @@ void llama_moe_cache::stream_share(llama_moe_cache & parent) {
 
 bool llama_moe_cache::streaming() const {
     return pimpl->stream_dep != nullptr;
+}
+
+ggml_tensor * llama_moe_cache::build_stream_experts(const llm_graph_context & g, const ggml_tensor * up, const ggml_tensor * down, ggml_tensor * cur, ggml_tensor * ids, float scale_in, float scale_out, int32_t il) const {
+    // LLAMA_MOE_CACHE_STREAM_FUSED=0 keeps the separate nodes
+    static const char * env = getenv("LLAMA_MOE_CACHE_STREAM_FUSED");
+    if (env != nullptr && atoi(env) == 0) {
+        return nullptr;
+    }
+    ggml_context * ctx = g.ctx0;
+    ggml_backend_t backend = pimpl->backend(il);
+    auto mul = [&](ggml_tensor * experts, ggml_tensor * x, ggml_type type, float in, float out) {
+        ggml_tensor * args[] = { experts, x, ids };
+        ggml_tensor * res = ggml_custom_4d(ctx, type, experts->ne[1], ids->ne[0], ids->ne[1], 1, args, 3, nullptr, 1, const_cast<char *>("ggml_internal_expert_mul"));
+        memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS + 0], &in,  sizeof(in));
+        memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS + 1], &out, sizeof(out));
+        return res;
+    };
+    ggml_tensor * res = cur;
+    for (const ggml_tensor * w : { up, down }) {
+        const auto * b = pimpl->find_binding(w, il);
+        GGML_ASSERT(b != nullptr);
+        const bool is_up = w == up;
+        ggml_tensor * bank = pimpl->stream_group().banks[b->ip];
+        if (is_up && w->data != nullptr) {
+            ggml_tensor * t_up = mul(bank, cur, GGML_TYPE_F16, scale_in, scale_out);
+            ggml_tensor * t_down = mul(pimpl->stream_group().banks[pimpl->find_binding(down, il)->ip], t_up, GGML_TYPE_F32, 0.0f, 0.0f);
+            if (!ggml_backend_supports_op(backend, t_up) || !ggml_backend_supports_op(backend, t_down)) {
+                return nullptr;
+            }
+        }
+        ggml_tensor * experts = pimpl->build_stream_acquire(ctx, w, b->ip, res);
+        ggml_backend_sched_set_tensor_backend(g.sched, experts, backend);
+        res = is_up ? mul(experts, res, GGML_TYPE_F16, scale_in, scale_out) : mul(experts, res, GGML_TYPE_F32, 0.0f, 0.0f);
+        ggml_backend_sched_set_tensor_backend(g.sched, res, backend);
+        res = ggml_custom_inplace(ctx, res, nullptr, 0, nullptr, 1, const_cast<char *>("ggml_internal_stream_release"));
+        ggml_backend_sched_set_tensor_backend(g.sched, res, backend);
+    }
+    return res;
 }
 
 ggml_tensor * llama_moe_cache::build_stream_mul_mat_id(const llm_graph_context & g, const ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids, int32_t il) const {
