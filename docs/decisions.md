@@ -93,3 +93,32 @@ All numbers: context 131072, one slot, KV q8_0, 224 GB of RAM with channel A one
 - "27 tok/s is a hardware limit" (yesterday) was wrong. Reading the weights takes 13.4 ms, the rest was overhead that could be removed.
 - Skipping empty expert slots was dropped yesterday as useless. It helps, but only since the GPU does not wait for the CPU any more.
 
+# Third run: faster prompts (31 December 2026)
+
+Branch `phase6-packed-prompt`. Same context, cache type and RAM as the second run. Old is `wt/bin-serve` with its settings, new is this branch with the settings of `bench/serve.sh`.
+
+| At 120K | Old | New |
+|---|---|---|
+| Prompt, 9216 new tokens, 3 rounds in turns | 249 to 250 tok/s (one round with heat pauses left out) | 428 to 430 tok/s |
+| Generation, expert cache warm | 29.1 to 29.5 tok/s | 32.9 to 33.1 tok/s |
+| Generation, first text after loading a slot | 22.4 to 22.5 tok/s | 24.0 to 24.1 tok/s |
+| 120162 tokens from an empty context | 434 s, 4 s of it paused | 268 s, 51 s of it paused |
+| Quality: facts, KL divergence from f16 | 24/24, 0.00105 +/- 0.00022 | 24/24, 0.00103 +/- 0.00019 |
+
+The pauses are those of `bench/gpurun.sh` at 85 C (junction). `bench/serve.sh` has no such limit.
+
+## Kept
+
+| Change | Effect | Switch |
+|---|---|---|
+| Gated delta net of a prompt in two nodes, the state in place, no `CONCAT` and `PAD` | 405 -> 435 tok/s at micro-batch 3072 | `LLAMA_NEMOCHONK_SCAN=0` |
+| Micro-batch 3072 with `-b 6144` | 370 -> 405 tok/s. With `-b 4096` each batch is cut into 3072 + 1024 and most of the gain is lost | `-ub`, `-b` |
+| Experts of a prompt in two nodes with F16 between them | compute buffer 976 -> 647 MiB at micro-batch 2048, 2 to 3% faster | |
+| Experts in the part of the compute buffer that only prompts use | 271 more experts, hits 36 -> 42%, generation 30.8 -> 31.5 tok/s | `LLAMA_MOE_CACHE_BORROW` |
+| `LLAMA_CHECKPOINT_EVERY=9216` in `serve.sh` | a multiple of the micro-batch, so that checkpoints do not cut chunks | |
+
+Micro-batch 3328 gives 436 to 439 tok/s, which is not worth the VRAM. In `gdp_scan` a column of the state is split over 16 invocations: with 8 only one wave fits on a SIMD, and the step takes 10.0 instead of 5.3 ms.
+
+A restart was checked with probabilities (60000 tokens): the KL divergence after it is 0.0002 to 0.0005, the same as for a repeated question without a restart.
+
+`bench/deep.py` repeated a disturbed prompt run without going back to the depth first, so the server had all tokens and the result was about 24 tok/s. Fixed. 10 such rows are in `results-deep.csv` (`new_n` 4).

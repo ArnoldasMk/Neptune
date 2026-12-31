@@ -4,6 +4,9 @@ Second overnight run, 30 December 2026. New hard requirement: 128K context. Targ
 Everything is merged into `neptune` (main folder) and tagged `neptune-128k-v1`. Nothing pushed. `wt/stock` is llama.cpp b13638 without changes,
 `wt/bin-serve` the frozen build that `bench/serve.sh` and the benchmarks use. The user ended the optimising: about 28 tok/s is accepted.
 
+Third run, 31 December: branch `phase6-packed-prompt` (`wt/p6`, frozen build `wt/bin-p6i`), not merged. Prompts 250 -> 429, generation 29 -> 33 tok/s at 120K, see the end of `docs/decisions.md`.
+To use it before a merge: `NEPTUNE_TREE=../bin-p6i wt/p6/bench/serve.sh`. After a merge: `bench/freeze.sh . serve`.
+
 ## Done
 
 - 224 GB of RAM noted everywhere. Memory test: 104 GiB, 20 passes, no error. RAM still runs at 2400 MT/s after XMP was turned off, as before
