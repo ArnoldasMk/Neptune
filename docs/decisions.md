@@ -107,6 +107,10 @@ Branch `phase6-packed-prompt`. Same context, cache type and RAM as the second ru
 
 The pauses are those of `bench/gpurun.sh` at 85 C (junction). `bench/serve.sh` has no such limit.
 
+The last two rows of "New" were measured with a CPU share of 0.85, because `bench/needle.sh` sets it itself. `bench/serve.sh` uses 0.97, and the facts were not tested with that.
+
+Through `neptune.service` with coding agents (31 December, partly the agent test below, 99 answers of 100 tokens or more, contexts up to 72,000 tokens) generation was 13.2 to 34.4 tok/s, median 29.5. Prompts of 10,000 new tokens or more were read at 446 to 529 tok/s.
+
 ## Kept
 
 | Change | Effect | Switch |
