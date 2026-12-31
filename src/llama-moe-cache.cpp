@@ -2014,6 +2014,23 @@ struct llama_moe_cache::impl {
         return true;
     }
 
+    // free memory of a NUMA node and the file cache that it can drop
+    static size_t node_available(int node) {
+        std::ifstream f("/sys/devices/system/node/node" + std::to_string(node) + "/meminfo");
+        std::string line;
+        size_t kib = 0;
+        while (std::getline(f, line)) {
+            for (const char * key : { "MemFree:", "Active(file):", "Inactive(file):" }) {
+                // Node 0 Inactive(file):  1234 kB
+                const size_t pos = line.find(std::string(" ") + key);
+                if (pos != std::string::npos) {
+                    kib += strtoull(line.c_str() + pos + 1 + strlen(key), nullptr, 10);
+                }
+            }
+        }
+        return kib*1024;
+    }
+
     // Neptune: LLAMA_MOE_CACHE_FUSED=1 computes the CPU part of single tokens as one operation instead of seven graph nodes, on experts
     // that are split by rows over the NUMA nodes: the threads of a node read local memory (ggml-cpu/neptune.h).
     // LLAMA_MOE_CACHE_NODE_SPLIT=F is the share of the rows on the first node (default 0.5), for nodes of different speed.
@@ -2154,7 +2171,13 @@ struct llama_moe_cache::impl {
             }
             hp.arenas.push_back(a);
             const unsigned long mask = 1ul << nodes[i];
-            if (syscall(SYS_mbind, a.mem, a.size, 1 /* MPOL_PREFERRED */, &mask, 64, 0) != 0) {
+            // The file cache does not make room for a preferred node, the pages go to another node. A bound node drops its file cache first,
+            // but it must have enough of it: the kernel ends the process if the node is full
+            const bool fits = node_available(nodes[i]) >= a.size + (4ull << 30);
+            if (!fits) {
+                LLAMA_LOG_WARN("%s: node %d has not enough free memory for its %.1f GiB of experts, the CPU part gets slower\n", __func__, nodes[i], a.size/1024.0/1024.0/1024.0);
+            }
+            if (syscall(SYS_mbind, a.mem, a.size, fits ? 2 /* MPOL_BIND */ : 1 /* MPOL_PREFERRED */, &mask, 64, 0) != 0) {
                 LLAMA_LOG_WARN("%s: mbind failed for node %d, the pages go where the memory policy puts them\n", __func__, nodes[i]);
             }
             if (env_thp != nullptr && atoi(env_thp) != 0) {
