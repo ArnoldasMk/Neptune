@@ -11,8 +11,16 @@ layout (constant_id = 0) const uint BLOCK_SIZE = 256;
 layout (constant_id = 2) const uint BN = 64;
 
 layout (binding = 0) readonly buffer A {chunk data_a[];};
+#ifdef DATA_B_F16
+layout (binding = 1) readonly buffer B {f16vec4 data_b[];};
+#else
 layout (binding = 1) readonly buffer B {vec4 data_b[];};
+#endif
+#ifdef EXPERT_ACT
+layout (binding = 2) writeonly buffer D {f16vec4 data_d[];};
+#else
 layout (binding = 2) writeonly buffer D {float data_d[];};
+#endif
 #ifdef MUL_MAT_ID
 layout (binding = 3) readonly buffer IDS {int data_ids[];};
 layout (binding = 4) readonly buffer RowMap {uint data_row_map[];};
@@ -36,6 +44,13 @@ layout (push_constant) uniform parameter
     uint ne11;
     uint n_experts;
     uint row_ids_offset;
+#ifdef EXPERT_ACT
+    uint scale_per_expert;
+    uint scale_ne0;
+    uint stride_a_k;
+    float act_scale_in;
+    float act_scale_out;
+#endif
 #else
     uint base_work_group_z;
     uint num_batches;
@@ -48,6 +63,9 @@ layout (push_constant) uniform parameter
 } p;
 
 #include "mul_mm_wave_funcs.glsl"
+#ifdef EXPERT_ACT
+#include "unary_ops.glsl"
+#endif
 
 void main() {
     const uint lane = gl_SubgroupInvocationID;
@@ -143,10 +161,20 @@ void main() {
 #else
         const uint pos_d = batch_idx * p.batch_stride_d + ik * p.batch_stride_d * p.num_batches + (ic * BN + col0 + c) * p.stride_d + row;
 #endif
+#ifdef EXPERT_ACT
+        // relu(scale_out*tanh(scale_in*x))^2, the product with the down experts reads it as f16 anyway
+        precise vec4 v;
+        [[unroll]] for (uint r = 0; r < ROWS; r++) {
+            v[r] = max(op_tanh(totals[c][r] * p.act_scale_in) * p.act_scale_out, 0.0);
+            v[r] = v[r] * v[r];
+        }
+        data_d[pos_d / 4] = f16vec4(v);
+#else
         [[unroll]] for (uint r = 0; r < ROWS; r++) {
             if (row + r < p.M) {
                 data_d[pos_d + r] = totals[c][r];
             }
         }
+#endif
     }
 }

@@ -130,6 +130,15 @@ struct vk_matmul_fp8_args {
     bool apply_weight_scale = true;
 };
 
+// a kernel for the experts of a prompt, see ggml_internal_expert_mul
+struct vk_expert_mul {
+    vk_pipeline pipeline;
+    float scale_in;
+    float scale_out;
+};
+
+bool ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context & subctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst, const vk_expert_mul * expert = nullptr);
+
 vk_pipeline ggml_vk_get_to_fp16(ggml_backend_vk_context * ctx, ggml_type type);
 void ggml_vk_matmul(ggml_backend_vk_context * ctx, vk_context& subctx, vk_pipeline& pipeline, vk_subbuffer&& a, vk_subbuffer&& b, vk_subbuffer&& d, vk_subbuffer&& split_k_buffer, uint32_t m, uint32_t n, uint32_t k, uint32_t stride_a, uint32_t stride_b, uint32_t stride_d, uint32_t batch_stride_a, uint32_t batch_stride_b, uint32_t batch_stride_d, uint32_t split_k, uint32_t stream_k_groups, uint32_t batch, uint32_t ne02, uint32_t ne12, uint32_t broadcast2, uint32_t broadcast3, uint32_t padded_n, uint64_t b_col_bytes, uint64_t d_col_bytes, ggml_type dst_type = GGML_TYPE_F32, const vk_matmul_scale & scale = {}, const vk_matmul_fp8_args & fp8 = {});
 bool ggml_vk_dim01_contiguous(const ggml_tensor * tensor);

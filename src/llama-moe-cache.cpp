@@ -3581,6 +3581,44 @@ bool llama_moe_cache::streaming() const {
     return pimpl->stream_dep != nullptr;
 }
 
+ggml_tensor * llama_moe_cache::build_stream_experts(const llm_graph_context & g, const ggml_tensor * up, const ggml_tensor * down, ggml_tensor * cur, ggml_tensor * ids, float scale_in, float scale_out, int32_t il) const {
+    // LLAMA_MOE_CACHE_STREAM_FUSED=0 keeps the separate nodes
+    static const char * env = getenv("LLAMA_MOE_CACHE_STREAM_FUSED");
+    if (env != nullptr && atoi(env) == 0) {
+        return nullptr;
+    }
+    ggml_context * ctx = g.ctx0;
+    ggml_backend_t backend = pimpl->backend(il);
+    auto mul = [&](ggml_tensor * experts, ggml_tensor * x, ggml_type type, float in, float out) {
+        ggml_tensor * args[] = { experts, x, ids };
+        ggml_tensor * res = ggml_custom_4d(ctx, type, experts->ne[1], ids->ne[0], ids->ne[1], 1, args, 3, nullptr, 1, const_cast<char *>("ggml_internal_expert_mul"));
+        memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS + 0], &in,  sizeof(in));
+        memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS + 1], &out, sizeof(out));
+        return res;
+    };
+    ggml_tensor * res = cur;
+    for (const ggml_tensor * w : { up, down }) {
+        const auto * b = pimpl->find_binding(w, il);
+        GGML_ASSERT(b != nullptr);
+        const bool is_up = w == up;
+        ggml_tensor * bank = pimpl->stream_group().banks[b->ip];
+        if (is_up && w->data != nullptr) {
+            ggml_tensor * t_up = mul(bank, cur, GGML_TYPE_F16, scale_in, scale_out);
+            ggml_tensor * t_down = mul(pimpl->stream_group().banks[pimpl->find_binding(down, il)->ip], t_up, GGML_TYPE_F32, 0.0f, 0.0f);
+            if (!ggml_backend_supports_op(backend, t_up) || !ggml_backend_supports_op(backend, t_down)) {
+                return nullptr;
+            }
+        }
+        ggml_tensor * experts = pimpl->build_stream_acquire(ctx, w, b->ip, res);
+        ggml_backend_sched_set_tensor_backend(g.sched, experts, backend);
+        res = is_up ? mul(experts, res, GGML_TYPE_F16, scale_in, scale_out) : mul(experts, res, GGML_TYPE_F32, 0.0f, 0.0f);
+        ggml_backend_sched_set_tensor_backend(g.sched, res, backend);
+        res = ggml_custom_inplace(ctx, res, nullptr, 0, nullptr, 1, const_cast<char *>("ggml_internal_stream_release"));
+        ggml_backend_sched_set_tensor_backend(g.sched, res, backend);
+    }
+    return res;
+}
+
 ggml_tensor * llama_moe_cache::build_stream_mul_mat_id(const llm_graph_context & g, const ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids, int32_t il) const {
     const auto * b = pimpl->find_binding(w, il);
     GGML_ASSERT(b != nullptr);

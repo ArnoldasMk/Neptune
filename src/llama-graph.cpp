@@ -2643,6 +2643,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     auto build_experts = [&](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached) {
         ggml_tensor * up = nullptr;
 
+        if (cached && mm_ids != nullptr && moe_cache != nullptr && moe_cache->streaming() && type_op == LLM_FFN_RELU_SQR && hparams.relu_clamp > 0.0f &&
+                !gate_up_exps && !gate_exps && !up_exps_b && !llm_arch_mmid_down_bf16(arch)) {
+            if (ggml_tensor * res = moe_cache->build_stream_experts(*this, up_exps, down_exps, cur, mm_ids, 1.0f/hparams.relu_clamp, hparams.relu_clamp, il)) {
+                cb(res, "ffn_moe_down", il);
+                return res;
+            }
+        }
+
         if (gate_up_exps) {
             // merged gate_up path: one mul_mat_id, then split into gate and up views
             ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, mm_ids, cached, il); // [n_ff*2, n_expert_used, n_tokens]

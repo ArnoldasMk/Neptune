@@ -81,6 +81,9 @@ public:
     bool streaming() const;
 
     // the MUL_MAT_ID with the experts w that are copied to the device while the graph computes
+    // up, relu(scale_out*tanh(scale_in*x))^2 and down in two nodes with F16 values between them. nullptr if the device cannot
+    ggml_tensor * build_stream_experts(const llm_graph_context & g, const ggml_tensor * up, const ggml_tensor * down, ggml_tensor * cur, ggml_tensor * ids, float scale_in, float scale_out, int32_t il) const;
+
     ggml_tensor * build_stream_mul_mat_id(const llm_graph_context & g, const ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids, int32_t il) const;
 
     // a matmul that reads the cached experts of w runs on the device of the cache

@@ -6,6 +6,8 @@
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -72,6 +74,71 @@ static ggml_tensor * internal_op(ggml_context * ctx, const char * id, int64_t ne
     return t;
 }
 
+// up, relu(c*tanh(x/c))^2, down of the experts of many tokens: ggml_internal_expert_mul against the nodes. -1: not supported
+static int64_t expert_mul_diff(ggml_backend_t backend, int64_t n_in, int64_t n_ff, int64_t n_as, int64_t n_used, int64_t n_tokens, std::mt19937 & rng) {
+    std::vector<float> res[2];
+    std::vector<uint8_t> w[2];
+    std::vector<float>   x(n_in*n_tokens);
+    std::vector<int32_t> ids;
+    for (float & v : x) { v = std::normal_distribution<float>()(rng); }
+    for (int64_t t = 0; t < n_tokens; ++t) {
+        // some experts get many tokens, some none
+        std::vector<int32_t> e;
+        while ((int64_t) e.size() < n_used) {
+            const int32_t v = (int32_t) (std::pow(std::uniform_real_distribution<double>()(rng), 2.0)*n_as);
+            if (std::find(e.begin(), e.end(), v) == e.end()) { e.push_back(v); }
+        }
+        ids.insert(ids.end(), e.begin(), e.end());
+    }
+    for (int k = 0; k < 2; ++k) {
+        w[k].resize(ggml_row_size(GGML_TYPE_MXFP4, k ? n_ff : n_in)*(k ? n_in : n_ff)*n_as);
+        for (size_t i = 0; i < w[k].size(); ++i) { w[k][i] = i % 17 == 0 ? 118 + rng() % 5 : (uint8_t) rng(); }
+    }
+    const float c = 10.0f;
+    for (int fused = 0; fused < 2; ++fused) {
+        ggml_init_params params = { 32*ggml_tensor_overhead() + ggml_graph_overhead(), nullptr, true };
+        ggml_context_ptr ctx(ggml_init(params));
+        ggml_tensor * up   = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_MXFP4, n_in, n_ff, n_as);
+        ggml_tensor * down = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_MXFP4, n_ff, n_in, n_as);
+        ggml_tensor * inp  = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_in, 1, n_tokens);
+        ggml_tensor * sel  = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, n_used, n_tokens);
+        ggml_tensor * out;
+        if (fused) {
+            auto mul = [&](ggml_tensor * a, ggml_tensor * b, ggml_type type, float in, float scale) {
+                ggml_tensor * args[] = { a, b, sel };
+                ggml_tensor * t = ggml_custom_4d(ctx.get(), type, a->ne[1], n_used, n_tokens, 1, args, 3, nullptr, 1, const_cast<char *>("ggml_internal_expert_mul"));
+                memcpy(&t->op_params[GGML_INTERNAL_OP_PARAMS + 0], &in,    sizeof(in));
+                memcpy(&t->op_params[GGML_INTERNAL_OP_PARAMS + 1], &scale, sizeof(scale));
+                return t;
+            };
+            ggml_tensor * h = mul(up, inp, GGML_TYPE_F16, 1.0f/c, c);
+            out = mul(down, h, GGML_TYPE_F32, 0.0f, 0.0f);
+            if (!ggml_backend_supports_op(backend, h) || !ggml_backend_supports_op(backend, out)) {
+                return -1;
+            }
+        } else {
+            ggml_tensor * h = ggml_mul_mat_id(ctx.get(), up, inp, sel);
+            h = ggml_sqr(ctx.get(), ggml_relu(ctx.get(), ggml_scale(ctx.get(), ggml_tanh(ctx.get(), ggml_scale(ctx.get(), h, 1.0f/c)), c)));
+            out = ggml_mul_mat_id(ctx.get(), down, h, sel);
+        }
+        ggml_cgraph * gf = ggml_new_graph(ctx.get());
+        ggml_build_forward_expand(gf, out);
+        ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), backend));
+        ggml_backend_tensor_set(up,   w[0].data(), 0, w[0].size());
+        ggml_backend_tensor_set(down, w[1].data(), 0, w[1].size());
+        ggml_backend_tensor_set(inp,  x.data(),    0, ggml_nbytes(inp));
+        ggml_backend_tensor_set(sel,  ids.data(),  0, ggml_nbytes(sel));
+        GGML_ASSERT(ggml_backend_graph_compute(backend, gf) == GGML_STATUS_SUCCESS);
+        res[fused].resize(ggml_nelements(out));
+        ggml_backend_tensor_get(out, res[fused].data(), 0, ggml_nbytes(out));
+    }
+    int64_t n_diff = 0;
+    for (size_t i = 0; i < res[0].size(); ++i) {
+        n_diff += !std::isfinite(res[1][i]) || res[0][i] != res[1][i];
+    }
+    return n_diff;
+}
+
 int main() {
     ggml_backend_load_all();
     int n_fail = 0, n_test = 0;
@@ -104,6 +171,14 @@ int main() {
                     { t(D*H), t(R*D*H), t(R*V*H), t(R*H), t(H), t(V*H), t(4*CH), t(3*CH), t(D*D*H), t(V*H) }, eps))) {
                 printf("%s: not supported\n", ggml_backend_dev_name(dev));
                 continue;
+            }
+        }
+
+        for (const auto & c : std::vector<std::array<int64_t, 5>> { { 768, 4096, 32, 10, 300 }, { 768, 4096, 64, 10, 1000 }, { 256, 512, 8, 3, 65 }, { 128, 256, 16, 2, 257 } }) {
+            const int64_t n_diff = expert_mul_diff(backend.get(), c[0], c[1], c[2], c[3], c[4], rng);
+            const std::string name = "expert_mul " + std::to_string(c[0]) + "x" + std::to_string(c[1]) + ", " + std::to_string(c[2]) + " experts, " + std::to_string(c[4]) + " tokens";
+            if (n_diff >= 0) {
+                check(name.c_str(), (double) n_diff, 0.0); // the number of values that differ
             }
         }
 

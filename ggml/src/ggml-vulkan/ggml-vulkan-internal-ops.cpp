@@ -650,6 +650,39 @@ static void ggml_vk_hc_write(ggml_backend_vk_context * ctx, vk_context & subctx,
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_hc_write, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { std::min(n_wg, 65535u), CEIL_DIV(n_wg, 65535u), 1 });
 }
 
+// ggml_internal_expert_mul: MUL_MAT_ID of MXFP4 experts for many tokens, src experts, activations, ids. Params: scale_in, scale_out
+//   scale_out > 0: F32 activations, the result is relu(scale_out*tanh(scale_in*x))^2 as F16
+//   else:          F16 activations, F32 result
+// Same values as the separate nodes: the shader converts the activations to f16 before the product in any case.
+static vk_expert_mul ggml_vk_expert_mul_get(const vk_device & device, const ggml_tensor * op) {
+    vk_expert_mul res{};
+    memcpy(&res.scale_in,  &op->op_params[GGML_INTERNAL_OP_PARAMS + 0], sizeof(float));
+    memcpy(&res.scale_out, &op->op_params[GGML_INTERNAL_OP_PARAMS + 1], sizeof(float));
+    res.pipeline = res.scale_out > 0.0f ? device->pipeline_expert_up_act_wave : device->pipeline_expert_down_f16_wave;
+    return res;
+}
+
+static bool ggml_vk_expert_mul_supported(const vk_device & device, const ggml_tensor * op) {
+    const ggml_tensor * w = op->src[0];
+    const ggml_tensor * x = op->src[1];
+    const ggml_tensor * ids = op->src[2];
+    const vk_expert_mul expert = ggml_vk_expert_mul_get(device, op);
+    const bool act = expert.scale_out > 0.0f;
+    return expert.pipeline != nullptr && w->type == GGML_TYPE_MXFP4 && ids->type == GGML_TYPE_I32 && x->type == (act ? GGML_TYPE_F32 : GGML_TYPE_F16) && op->type == (act ? GGML_TYPE_F16 : GGML_TYPE_F32) &&
+        ggml_is_contiguous(w) && ggml_is_contiguous(x) && ggml_is_contiguous(op) && w->ne[0] % 128 == 0 && w->ne[1] % 4 == 0 && x->ne[0] == w->ne[0] && op->ne[0] == w->ne[1] &&
+        op->ne[1] == ids->ne[0] && op->ne[2] == ids->ne[1] && op->ne[3] == 1 && ids->ne[0] <= UINT16_MAX && ids->ne[1] <= UINT16_MAX &&
+        ggml_nbytes(w) <= device->properties.limits.maxStorageBufferRange && ggml_nbytes(op) <= device->properties.limits.maxStorageBufferRange && ggml_nbytes(x) <= device->properties.limits.maxStorageBufferRange;
+}
+
+static void ggml_vk_expert_mul(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const vk_expert_mul expert = ggml_vk_expert_mul_get(ctx->device, dst);
+    // the params of a custom op are not those of a product
+    ggml_tensor node = *dst;
+    node.op = GGML_OP_MUL_MAT_ID;
+    memset(node.op_params, 0, sizeof(node.op_params));
+    ggml_vk_mul_mat_id_q_f16(ctx, subctx, dst->src[0], dst->src[1], dst->src[2], &node, &expert);
+}
+
 // ggml_internal_stream_acquire: the tensor holds a tensor of host memory from here on, in place. The copy runs on a second queue while
 // the graph computes. ggml_internal_stream_release: the nodes before this one are the last that read it, the next copy to the same
 // place can start. The acquires and the releases of a graph alternate.
@@ -840,6 +873,7 @@ static const ggml_vk_internal_op ggml_vk_internal_ops[] = {
     { "ggml_internal_cell_mask",    ggml_vk_cell_mask_supported,    ggml_vk_cell_mask    },
     { "ggml_internal_hc_read",      ggml_vk_hc_read_supported,      ggml_vk_hc_read      },
     { "ggml_internal_hc_write",     ggml_vk_hc_write_supported,     ggml_vk_hc_write     },
+    { "ggml_internal_expert_mul",   ggml_vk_expert_mul_supported,   ggml_vk_expert_mul   },
     { "ggml_internal_stream_acquire", ggml_vk_stream_acquire_supported, ggml_vk_stream_acquire },
     { "ggml_internal_stream_release", ggml_vk_stream_release_supported, ggml_vk_stream_release },
     { "ggml_internal_host_call",    ggml_vk_host_call_supported,    ggml_vk_host_call    },

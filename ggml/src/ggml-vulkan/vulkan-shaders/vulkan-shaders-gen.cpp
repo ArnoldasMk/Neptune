@@ -999,6 +999,8 @@ void process_shaders() {
         string_to_spv("matmul_id_wave_" + tname, "mul_mm_wave.comp", {{"DATA_A_" + to_uppercase(tname), "1"}, {"MUL_MAT_ID", "1"}});
     }
     string_to_spv("lightning_indexer_wave_q8_0", "lightning_indexer_wave.comp", {});
+    string_to_spv("expert_up_act_wave_mxfp4", "mul_mm_wave.comp", {{"DATA_A_MXFP4", "1"}, {"MUL_MAT_ID", "1"}, {"EXPERT_ACT", "1"}});
+    string_to_spv("expert_down_f16_wave_mxfp4", "mul_mm_wave.comp", {{"DATA_A_MXFP4", "1"}, {"MUL_MAT_ID", "1"}, {"DATA_B_F16", "1"}});
 
     string_to_spv("rwkv_wkv7_f32", "wkv7.comp", merge_maps(base_dict, {{"A_TYPE", "float"}}));
 
