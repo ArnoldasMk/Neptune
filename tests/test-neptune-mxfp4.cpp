@@ -108,7 +108,8 @@ static result run(int n_in, int n_out, int n_as, int n_used, int n_tok, int n_co
 }
 
 // the expert chain as one operation, against the same chain of ggml ops: the results must be identical
-static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double split, int seed) {
+// columns: down by column. density: share of the activations of down that are not zero, about
+static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double split, int seed, bool columns = false, double density = 0.5) {
     const int n_in = 768, n_ff = 4096, n_as = 24;
     const float L = 3.0f;
     std::mt19937 rng(seed);
@@ -138,43 +139,63 @@ static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double
             w[k][i] = 118 + rng() % 6;
             for (int j = 1; j < 17; j++) { w[k][i + j] = (uint8_t) rng(); }
         }
+        if (k == 0 && density != 0.5) {
+            // the first weight of each row moves the products up or down
+            for (size_t i = 0; i < w[k].size(); i += up->nb[1]) { w[k][i] = 122; w[k][i + 1] = (w[k][i + 1] & 0xf0) | (density < 0.5 ? 15 : 7); }
+        }
         ggml_backend_tensor_set(ws[k], w[k].data(), 0, w[k].size());
     }
     std::vector<float> xd(n_in*n_tokens);
     std::normal_distribution<float> nd;
     for (auto & v : xd) { v = nd(rng); }
+    if (density != 0.5) {
+        for (int t = 0; t < n_tokens; t++) { xd[t*n_in] = density == 0.0 || density == 1.0 ? 1000.0f : 13.0f; }
+    }
     ggml_backend_tensor_set(x, xd.data(), 0, ggml_nbytes(x));
 
     // the weights split by rows
     ggml_neptune_moe_layer l = {};
-    l.n_in = n_in; l.n_ff = n_ff; l.n_nodes = n_nodes; l.scale_in = 1.0f/L; l.scale_out = L;
+    l.n_in = n_in; l.n_ff = n_ff; l.n_nodes = n_nodes; l.scale_in = 1.0f/L; l.scale_out = L; l.down_columns = columns;
     std::vector<std::vector<uint8_t>> parts;
     for (int i = 0; i <= n_nodes; i++) {
         const double f = i == n_nodes ? 1.0 : i*split;
         l.up_row[i]   = (int) std::lround(f*n_ff/32)*32;
-        l.down_row[i] = (int) std::lround(f*n_in);
+        l.down_row[i] = columns ? (int) std::lround(f*n_in/128)*128 : (int) std::lround(f*n_in);
     }
     for (int i = 0; i < n_nodes; i++) {
         for (int k = 0; k < 2; k++) {
             const int r0 = k ? l.down_row[i] : l.up_row[i], r1 = k ? l.down_row[i + 1] : l.up_row[i + 1];
             const size_t rs = ws[k]->nb[1];
-            std::vector<uint8_t> part((r1 - r0)*rs*n_as + 1);
-            for (int e = 0; e < n_as; e++) {
+            std::vector<uint8_t> part((r1 - r0)*rs*n_as + 64);
+            // the tiles must be aligned, the vector is not
+            size_t skip = 0;
+            if (k && columns) {
+                skip = GGML_PAD((uintptr_t) part.data(), 64) - (uintptr_t) part.data();
+                for (int e = 0; e < n_as; e++) {
+                    for (int r = r0; r < r1; r += 128) {
+                        ggml_neptune_mxfp4_to_columns(part.data() + skip + (e*(r1 - r0) + r - r0)*rs, w[k].data() + e*ws[k]->nb[2] + r*rs, n_ff);
+                    }
+                }
+            }
+            for (int e = 0; e < n_as && !(k && columns); e++) {
                 memcpy(part.data() + e*(r1 - r0)*rs, w[k].data() + e*ws[k]->nb[2] + r0*rs, (r1 - r0)*rs);
             }
             parts.push_back(std::move(part));
-            (k ? l.down : l.up)[i] = parts.back().data();
+            (k ? l.down : l.up)[i] = parts.back().data() + skip;
         }
     }
 
     ggml_neptune_mxfp4_set(1, 2048);
     bool ok = true;
     int n_diff = 0;
+    int64_t n_zero = 0, n_act = 0;
+    ggml_tensor * act = out->src[1];
     for (int t = 0; t < 20; t++) { // several calls with the same state
         std::vector<int32_t> id(n_used*n_tokens); // the tokens share some experts
         for (int i = 0; i < n_used*n_tokens; i++) { id[i] = (t + (i % n_used)*5 + (i/n_used)*(t % 3)) % n_as; if ((t + i) % 4 == 3) { id[i] = -1; } }
         ggml_backend_tensor_set(ids, id.data(), 0, ggml_nbytes(ids));
         ggml_backend_graph_compute(cpu, gf);
+        for (int64_t i = 0; i < ggml_nelements(act); i++) { n_zero += ((const float *) act->data)[i] == 0.0f; n_act++; }
         std::vector<float> ref(ggml_nelements(out)), res(ref.size(), -7.0f);
         ggml_backend_tensor_get(out, ref.data(), 0, ggml_nbytes(out));
         ggml_neptune_moe_begin(m, &l, xd.data(), id.data(), n_used, n_tokens, res.data());
@@ -193,7 +214,7 @@ static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double
         }
     }
     ok = n_diff == 0;
-    printf("one operation: %2d experts, %d tokens, %2d threads, %d nodes, split %.2f: %d of %d values differ: %s\n", n_used, n_tokens, n_threads, n_nodes, split, n_diff, 20*n_used*n_tokens*n_in, ok ? "OK" : "FAIL");
+    printf("one operation: %2d experts, %d tokens, %2d threads, %d nodes, split %.2f, %s, %3.0f%% zeros: %d of %d values differ: %s\n", n_used, n_tokens, n_threads, n_nodes, split, columns ? "columns" : "rows", 100.0*n_zero/n_act, n_diff, 20*n_used*n_tokens*n_in, ok ? "OK" : "FAIL");
     ggml_neptune_moe_free(m);
     ggml_backend_buffer_free(buf);
     ggml_free(ctx);
@@ -230,6 +251,11 @@ int main() {
                 n_fail += !run_moe(n_used, n_tokens, n_threads, 2, 0.42, ++n);
                 n_fail += !run_moe(n_used, n_tokens, n_threads, 2, 1.0, ++n); // nothing on the second node
                 n_fail += !run_moe(n_used, n_tokens, n_threads, 3, 0.3, ++n);
+                for (double density : { 0.0, 0.1, 0.5, 0.9, 1.0 }) {
+                    n_fail += !run_moe(n_used, n_tokens, n_threads, 1, 1.0,  ++n, true, density);
+                    n_fail += !run_moe(n_used, n_tokens, n_threads, 2, 0.4,  ++n, true, density);
+                    n_fail += !run_moe(n_used, n_tokens, n_threads, 3, 0.33, ++n, true, density);
+                }
             }
         }
     }

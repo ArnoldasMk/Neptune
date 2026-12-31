@@ -2035,6 +2035,7 @@ struct llama_moe_cache::impl {
     // that are split by rows over the NUMA nodes: the threads of a node read local memory (ggml-cpu/neptune.h).
     // LLAMA_MOE_CACHE_NODE_SPLIT=F is the share of the rows on the first node (default 0.5), for nodes of different speed.
     // LLAMA_MOE_CACHE_THP=1 asks for 2 MiB pages.
+    // The copy of the down experts is stored by column, the columns of zero activations are not read. LLAMA_MOE_CACHE_DOWN_COLUMNS=0 keeps the rows.
     // Like the CPU copy it needs as much free RAM as the experts. Other shapes, types or activations keep the graph.
     bool init_fused(ggml_backend_reg_t cpu_reg) {
         const char * env = getenv("LLAMA_MOE_CACHE_FUSED");
@@ -2054,6 +2055,10 @@ struct llama_moe_cache::impl {
         if (fused_new == nullptr || hp.fused_free == nullptr || hp.fused_begin == nullptr || hp.fused_run == nullptr) {
             return false;
         }
+
+        const auto to_columns = (ggml_neptune_mxfp4_to_columns_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_mxfp4_to_columns");
+        const char * env_columns = getenv("LLAMA_MOE_CACHE_DOWN_COLUMNS");
+        const bool columns = to_columns != nullptr && (env_columns == nullptr || atoi(env_columns) != 0);
 
         // the layers that can be split
         size_t size = 0;
@@ -2137,6 +2142,7 @@ struct llama_moe_cache::impl {
             int       r0;
             int       r1;
             uint8_t * dst;
+            bool      columns;
         };
         std::vector<job>    jobs;
         std::vector<size_t> sizes(n_nodes, 0);
@@ -2148,9 +2154,10 @@ struct llama_moe_cache::impl {
             f.n_in    = up->ne[0];
             f.n_ff    = up->ne[1];
             f.n_nodes = n_nodes;
+            f.down_columns = columns;
             for (int i = 0; i <= n_nodes; i++) {
                 f.up_row  [i] = row_of(i, f.n_ff, 128);
-                f.down_row[i] = row_of(i, f.n_in, 8);
+                f.down_row[i] = row_of(i, f.n_in, columns ? GGML_NEPTUNE_TILE_ROWS : 8);
             }
             for (int i = 0; i < n_nodes; i++) {
                 // offsets for now
@@ -2191,8 +2198,8 @@ struct llama_moe_cache::impl {
             for (int i = 0; i < n_nodes; i++) {
                 f.up  [i] = (const uint8_t *) hp.arenas[i].mem + (size_t) f.up[i];
                 f.down[i] = (const uint8_t *) hp.arenas[i].mem + (size_t) f.down[i];
-                jobs.push_back({ layers[il].experts[0], f.up_row[i],   f.up_row[i + 1],   (uint8_t *) f.up[i] });
-                jobs.push_back({ layers[il].experts[1], f.down_row[i], f.down_row[i + 1], (uint8_t *) f.down[i] });
+                jobs.push_back({ layers[il].experts[0], f.up_row[i],   f.up_row[i + 1],   (uint8_t *) f.up[i], false });
+                jobs.push_back({ layers[il].experts[1], f.down_row[i], f.down_row[i + 1], (uint8_t *) f.down[i], columns });
             }
         }
         std::atomic<size_t> next{0};
@@ -2203,7 +2210,15 @@ struct llama_moe_cache::impl {
                     const job & jb = jobs[j];
                     const size_t n = (jb.r1 - jb.r0)*jb.t->nb[1];
                     for (int64_t e = 0; n > 0 && e < jb.t->ne[2]; e++) {
-                        memcpy(jb.dst + e*n, (const uint8_t *) jb.t->data + e*jb.t->nb[2] + jb.r0*jb.t->nb[1], n);
+                        const uint8_t * src = (const uint8_t *) jb.t->data + e*jb.t->nb[2] + jb.r0*jb.t->nb[1];
+                        if (!jb.columns) {
+                            memcpy(jb.dst + e*n, src, n);
+                            continue;
+                        }
+                        const size_t tile = GGML_NEPTUNE_TILE_ROWS*jb.t->nb[1];
+                        for (size_t o = 0; o < n; o += tile) {
+                            to_columns(jb.dst + e*n + o, src + o, jb.t->ne[0]);
+                        }
                     }
                 }
             });
@@ -2222,7 +2237,7 @@ struct llama_moe_cache::impl {
         for (int i = 0; i < n_nodes; i++) {
             info += format("%snode %d: %.1f GiB, %d CPUs", i > 0 ? ", " : "", nodes[i], hp.arenas[i].size/1073741824.0, CPU_COUNT(&cpus[i]));
         }
-        LLAMA_LOG_INFO("%s: experts of %zu layers split by rows, %s, copied in %.1f s\n", __func__, ils.size(), info.c_str(), (ggml_time_us() - t_start)*1e-6);
+        LLAMA_LOG_INFO("%s: experts of %zu layers split by rows, down by %s, %s, copied in %.1f s\n", __func__, ils.size(), columns ? "column" : "row", info.c_str(), (ggml_time_us() - t_start)*1e-6);
         return true;
 #else
         GGML_UNUSED(cpu_reg);

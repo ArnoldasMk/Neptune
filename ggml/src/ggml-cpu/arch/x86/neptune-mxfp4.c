@@ -193,6 +193,179 @@ void ggml_neptune_mxfp4_mul_mat_id(int ith, int nth, struct ggml_tensor * dst, c
     }
 }
 
+// a matrix by column
+
+static inline void neptune_transpose_16x16(__m128i * v) {
+    __m128i t[16];
+    // four times: row i and row i + 8 interleaved
+    for (int k = 0; k < 4; k++) {
+        for (int i = 0; i < 8; i++) {
+            t[2*i]     = _mm_unpacklo_epi8(v[i], v[i + 8]);
+            t[2*i + 1] = _mm_unpackhi_epi8(v[i], v[i + 8]);
+        }
+        memcpy(v, t, sizeof(t));
+    }
+}
+
+void ggml_neptune_mxfp4_to_columns(uint8_t * dst, const uint8_t * src, int n_ff) {
+    const int     nb = n_ff/QK_MXFP4;
+    const size_t  rs = nb*sizeof(block_mxfp4);
+    const __m128i m4 = _mm_set1_epi8(0x0f);
+    uint8_t * cols = dst + (size_t) nb*GGML_NEPTUNE_TILE_ROWS;
+    for (int b = 0; b < nb; b++) {
+        const uint8_t * w = src + b*sizeof(block_mxfp4);
+        for (int r = 0; r < GGML_NEPTUNE_TILE_ROWS; r++) {
+            dst[b*GGML_NEPTUNE_TILE_ROWS + r] = w[r*rs];
+        }
+        for (int r = 0; r < 64; r += 16) {
+            __m128i lo[16]; // columns 0 to 15 of the block
+            __m128i hi[16];
+            for (int i = 0; i < 16; i++) {
+                const __m128i x = _mm_loadu_si128((const __m128i *) (w + (r + i)*rs + 1));
+                const __m128i y = _mm_loadu_si128((const __m128i *) (w + (r + i + 64)*rs + 1));
+                lo[i] = _mm_or_si128(_mm_and_si128(x, m4), _mm_slli_epi16(_mm_and_si128(y, m4), 4));
+                hi[i] = _mm_or_si128(_mm_and_si128(_mm_srli_epi16(x, 4), m4), _mm_andnot_si128(m4, y));
+            }
+            neptune_transpose_16x16(lo);
+            neptune_transpose_16x16(hi);
+            for (int c = 0; c < 16; c++) {
+                _mm_storeu_si128((__m128i *) (cols + (b*32 + c)*64      + r), lo[c]);
+                _mm_storeu_si128((__m128i *) (cols + (b*32 + c + 16)*64 + r), hi[c]);
+            }
+        }
+    }
+}
+
+// the columns that are not zero, in pairs of the same block. A block with an odd number has its last column twice, the second time with a zero
+struct neptune_nonzero {
+    int      n;                                     // blocks with such columns
+    int      n_pairs;
+    uint16_t block[NEPTUNE_MAX_BLOCKS];
+    uint16_t end  [NEPTUNE_MAX_BLOCKS];             // the end of its pairs
+    uint16_t col  [NEPTUNE_MAX_BLOCKS*QK_MXFP4][2];
+    int16_t  val  [NEPTUNE_MAX_BLOCKS*QK_MXFP4];    // both values, as two bytes
+};
+
+static void neptune_nonzero_init(struct neptune_nonzero * z, const struct neptune_col * c, int nb) {
+    const __m256i zero = _mm256_setzero_si256();
+    int n = 0;
+    int k = 0;
+    for (int b = 0; b < nb; b++) {
+        const int8_t * q = c->q + b*QK_MXFP4;
+        uint32_t mask = ~(uint32_t) _mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_load_si256((const __m256i *) q), zero));
+        if (mask == 0) {
+            continue;
+        }
+        while (mask != 0) {
+            const int i = __builtin_ctz(mask);
+            mask &= mask - 1;
+            const int j = mask != 0 ? __builtin_ctz(mask) : i;
+            z->col[k][0] = (uint16_t) (b*QK_MXFP4 + i);
+            z->col[k][1] = (uint16_t) (b*QK_MXFP4 + j);
+            z->val[k]    = (int16_t) ((uint8_t) q[i] | (mask != 0 ? (uint8_t) q[j] : 0) << 8);
+            mask &= mask - 1;
+            k++;
+        }
+        z->block[n] = (uint16_t) b;
+        z->end  [n] = (uint16_t) k;
+        n++;
+    }
+    z->n       = n;
+    z->n_pairs = k;
+}
+
+// pairs of columns to prefetch ahead
+#define NEPTUNE_AHEAD_PAIRS 24
+
+static inline void neptune_prefetch_pair(const uint8_t * cols, const uint16_t * c) {
+    _mm_prefetch((const char *) cols + (size_t) c[0]*64, _MM_HINT_T0);
+    _mm_prefetch((const char *) cols + (size_t) c[1]*64, _MM_HINT_T0);
+}
+
+// 128 rows of a tile, bit by bit the results of neptune_dot. wn, zn: the tile that comes next and its columns, or NULL
+static void neptune_dot_tile(const uint8_t * w, const struct neptune_col * c, const struct neptune_nonzero * z, int nb, float * out,
+        const uint8_t * wn, const struct neptune_nonzero * zn) {
+    const __m128i lut  = _mm_setr_epi8(12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0); // kvalues_mxfp4 + 12
+    const __m128i m4   = _mm_set1_epi8(0x0f);
+    const __m128i one8 = _mm_set1_epi8(1);
+    const uint8_t * cols  = w + (size_t) nb*GGML_NEPTUNE_TILE_ROWS;
+    const uint8_t * colsn = wn != NULL ? wn + (size_t) nb*GGML_NEPTUNE_TILE_ROWS : NULL;
+
+    // the blocks take turns in four sums, as in neptune_dot
+    _Alignas(64) float acc[4][GGML_NEPTUNE_TILE_ROWS];
+    memset(acc, 0, sizeof(acc));
+
+    int k0 = 0;
+    for (int i = 0; i < z->n; i++) {
+        const int b  = z->block[i];
+        const int k1 = z->end[i];
+        for (int k = k0; k < k1; k++) {
+            const int a = k + NEPTUNE_AHEAD_PAIRS;
+            if (a < z->n_pairs) {
+                neptune_prefetch_pair(cols, z->col[a]);
+            } else if (colsn != NULL && a - z->n_pairs < zn->n_pairs) {
+                neptune_prefetch_pair(colsn, zn->col[a - z->n_pairs]);
+            }
+        }
+        if (i + 4 < z->n) {
+            const char * e = (const char *) w + (size_t) z->block[i + 4]*GGML_NEPTUNE_TILE_ROWS;
+            _mm_prefetch(e,      _MM_HINT_T0);
+            _mm_prefetch(e + 64, _MM_HINT_T0);
+        }
+        const __m128i off = _mm_set1_epi32(c->off[b]);
+        const __m128  d   = _mm_set1_ps(c->d[b]);
+        for (int j = 0; j < 64; j += 16) {
+            // rows j to j + 15 and 64 + j to 64 + j + 15
+            __m128i s[8];
+            for (int v = 0; v < 8; v++) {
+                s[v] = _mm_sub_epi32(_mm_setzero_si128(), off);
+            }
+            for (int k = k0; k < k1; ) {
+                // a result of maddubs is at most 2*24*128 = 6144: five of them fit in 16 bits
+                const int ke = MIN(k + 5, k1);
+                __m128i a0 = _mm_setzero_si128();
+                __m128i a1 = _mm_setzero_si128();
+                __m128i a2 = _mm_setzero_si128();
+                __m128i a3 = _mm_setzero_si128();
+                for (; k < ke; k++) {
+                    const __m128i q  = _mm_set1_epi16(z->val[k]);
+                    const __m128i w0 = _mm_load_si128((const __m128i *) (cols + (size_t) z->col[k][0]*64 + j));
+                    const __m128i w1 = _mm_load_si128((const __m128i *) (cols + (size_t) z->col[k][1]*64 + j));
+                    const __m128i l0 = _mm_shuffle_epi8(lut, _mm_and_si128(w0, m4));
+                    const __m128i l1 = _mm_shuffle_epi8(lut, _mm_and_si128(w1, m4));
+                    const __m128i h0 = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(w0, 4), m4));
+                    const __m128i h1 = _mm_shuffle_epi8(lut, _mm_and_si128(_mm_srli_epi16(w1, 4), m4));
+                    a0 = _mm_add_epi16(a0, _mm_maddubs_epi16(_mm_unpacklo_epi8(l0, l1), q));
+                    a1 = _mm_add_epi16(a1, _mm_maddubs_epi16(_mm_unpackhi_epi8(l0, l1), q));
+                    a2 = _mm_add_epi16(a2, _mm_maddubs_epi16(_mm_unpacklo_epi8(h0, h1), q));
+                    a3 = _mm_add_epi16(a3, _mm_maddubs_epi16(_mm_unpackhi_epi8(h0, h1), q));
+                }
+                const __m128i a[4] = { a0, a1, a2, a3 };
+                for (int v = 0; v < 4; v++) {
+                    s[2*v]     = _mm_add_epi32(s[2*v],     _mm_cvtepi16_epi32(a[v]));
+                    s[2*v + 1] = _mm_add_epi32(s[2*v + 1], _mm_srai_epi32(_mm_unpackhi_epi16(a[v], a[v]), 16));
+                }
+            }
+            for (int h = 0; h < 2; h++) {
+                const int r = h*64 + j;
+                __m128i e = _mm_subs_epu8(_mm_load_si128((const __m128i *) (w + (size_t) b*GGML_NEPTUNE_TILE_ROWS + r)), one8);
+                float * o = acc[b & 3] + r;
+                for (int v = 0; v < 4; v++) {
+                    const __m128 ev = _mm_castsi128_ps(_mm_slli_epi32(_mm_cvtepu8_epi32(e), 23));
+                    _mm_store_ps(o + 4*v, _mm_fmadd_ps(_mm_mul_ps(_mm_cvtepi32_ps(s[4*h + v]), ev), d, _mm_load_ps(o + 4*v)));
+                    e = _mm_srli_si128(e, 4);
+                }
+            }
+        }
+        k0 = k1;
+    }
+    for (int r = 0; r < GGML_NEPTUNE_TILE_ROWS; r += 4) {
+        const __m128 x = _mm_add_ps(_mm_load_ps(acc[0] + r), _mm_load_ps(acc[2] + r));
+        const __m128 y = _mm_add_ps(_mm_load_ps(acc[1] + r), _mm_load_ps(acc[3] + r));
+        _mm_storeu_ps(out + r, _mm_add_ps(x, y));
+    }
+}
+
 // the expert chain of a few tokens
 
 // pieces of about 50 KB: small enough to balance the threads, large enough for the prefetch to pay
@@ -371,6 +544,9 @@ void ggml_neptune_moe_free(struct ggml_neptune_moe * m) {
 
 void ggml_neptune_moe_begin(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const float * x, const int32_t * ids, int n_used, int n_tokens, float * out) {
     GGML_ASSERT(n_tokens >= 1 && n_tokens <= GGML_NEPTUNE_MAX_TOKENS && n_used*n_tokens <= GGML_NEPTUNE_MAX_USED && l->n_nodes == m->n_nodes);
+    for (int i = 0; i < l->n_nodes && l->down_columns; i++) {
+        GGML_ASSERT(l->down_row[i + 1] % GGML_NEPTUNE_TILE_ROWS == 0);
+    }
     GGML_ASSERT(l->n_in % 128 == 0 && l->n_ff % 128 == 0 && l->n_in/QK8_0 <= NEPTUNE_MAX_BLOCKS && l->n_ff/QK8_0 <= NEPTUNE_MAX_BLOCKS);
 
     block_q8_0 q[NEPTUNE_MAX_BLOCKS];
@@ -417,7 +593,7 @@ struct neptune_piece {
 
 static struct neptune_piece neptune_take(struct ggml_neptune_moe * m, bool up, int node) {
     const struct ggml_neptune_moe_layer * l = m->l;
-    const int    size = up ? NEPTUNE_UP_PIECE : NEPTUNE_DOWN_PIECE;
+    const int    size = up ? NEPTUNE_UP_PIECE : l->down_columns ? GGML_NEPTUNE_TILE_ROWS : NEPTUNE_DOWN_PIECE;
     const size_t rs   = (size_t) (up ? l->n_in : l->n_ff)/QK_MXFP4*sizeof(block_mxfp4);
     for (int j = 0; j < l->n_nodes; j++) {
         const int   i    = (node + j) % l->n_nodes; // the own node first
@@ -510,7 +686,34 @@ void ggml_neptune_moe_run(struct ggml_tensor * dst, int ith, int nth, void * use
         _mm_pause();
     }
 
-    {
+    if (l->down_columns) {
+        const int nb = l->n_ff/QK_MXFP4;
+        struct neptune_nonzero   buf[2];
+        struct neptune_nonzero * z  = &buf[0];
+        struct neptune_nonzero * zn = &buf[1];
+        struct neptune_piece p = neptune_take(m, false, node);
+        if (p.k >= 0) {
+            neptune_nonzero_init(z, &m->h[m->slot[p.k][0]], nb);
+        }
+        while (p.k >= 0) {
+            const struct neptune_piece next = neptune_take(m, false, node);
+            if (next.k >= 0) {
+                neptune_nonzero_init(zn, &m->h[m->slot[next.k][0]], nb);
+            }
+            for (int c = 0; c < m->n_col[p.k]; c++) {
+                const int s = m->slot[p.k][c];
+                if (c > 0) {
+                    neptune_nonzero_init(z, &m->h[s], nb);
+                }
+                const bool last = c + 1 == m->n_col[p.k] && next.k >= 0;
+                neptune_dot_tile(p.w, &m->h[s], z, nb, m->out + (size_t) s*l->n_in + p.r0, last ? next.w : NULL, zn);
+            }
+            struct neptune_nonzero * t = z;
+            z  = zn;
+            zn = t;
+            p  = next;
+        }
+    } else {
         const size_t rs    = (size_t) l->n_ff/QK_MXFP4*sizeof(block_mxfp4);
         const int    nb    = l->n_ff/QK_MXFP4;
         const int    ahead = (int) ((dist + rs - 1)/rs);
@@ -540,6 +743,7 @@ void ggml_neptune_mxfp4_mul_mat_id(int ith, int nth, struct ggml_tensor * dst, c
     (void) ith; (void) nth; (void) dst; (void) src1_q8; (void) nb1; (void) nb2; (void) row_counts; (void) rows; (void) rows_stride;
 }
 
+void ggml_neptune_mxfp4_to_columns(uint8_t * dst, const uint8_t * src, int n_ff) { (void) dst; (void) src; (void) n_ff; }
 struct ggml_neptune_moe * ggml_neptune_moe_new(int n_nodes, const void * node_cpus) { (void) n_nodes; (void) node_cpus; return NULL; }
 void ggml_neptune_moe_free(struct ggml_neptune_moe * m) { (void) m; }
 bool ggml_neptune_moe_compute(struct ggml_neptune_moe * m, int n_threads) { (void) m; (void) n_threads; return false; }
