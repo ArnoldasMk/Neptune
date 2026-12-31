@@ -235,6 +235,56 @@ int main() {
         check("gdp_step, convolution state", err_conv, 0.0);
         check("gdp_step, matrix state", err_state, 1e-10);
 
+        // gdp_prep + gdp_scan for several tokens, the states go through all of them
+        {
+            runner e { backend.get(), {} }, f { backend.get(), {} };
+            e.data["conv"]   = a.data["conv"];
+            e.data["conv_s"] = std::vector<float>(3*CH, 0.0f);
+            e.data["state"]  = std::vector<float>(D*D*H, 0.0f);
+            f.data = e.data;
+            for (int64_t T : { 1, 2, 3, 5, 8, 9, 64, 300, 1023 }) {
+                e.data["q"] = rnd(D*H*T, 1.0f); e.data["k"] = rnd(R*D*H*T, 1.0f); e.data["v"] = rnd(R*V*H*T, 1.0f);
+                e.data["beta"] = rnd(R*H*T, 0.2f, 0.5f); e.data["decay"] = rnd(H*T, 0.02f, -0.05f);
+                for (const char * n : { "q", "k", "v", "beta", "decay" }) { f.data[n] = e.data[n]; }
+
+                const auto want = e.run([&](ggml_context * ctx, ggml_cgraph * gf, const auto & in) {
+                    ggml_tensor * qkv = ggml_concat(ctx, ggml_concat(ctx, in("q", { D*H, T }), in("k", { R*D*H, T }), 0), in("v", { R*V*H, T }), 0);
+                    ggml_tensor * conv_s = in("conv_s", { 3, CH });
+                    ggml_tensor * conv = ggml_concat(ctx, conv_s, ggml_cont(ctx, ggml_transpose(ctx, qkv)), 0);
+                    ggml_tensor * mixed = ggml_silu(ctx, ggml_ssm_conv(ctx, conv, in("conv", { 4, CH })));
+                    ggml_build_forward_expand(gf, mixed);
+                    ggml_build_forward_expand(gf, ggml_cpy(ctx, ggml_view_2d(ctx, conv, 3, CH, conv->nb[1], T*4), conv_s));
+                    auto part = [&](int64_t offs, int64_t width, int64_t steps) {
+                        return ggml_view_4d(ctx, mixed, width, H, steps, T, width*4, width*H*4, mixed->nb[1], offs*4);
+                    };
+                    auto l2 = [&](ggml_tensor * x) { return ggml_scale(ctx, ggml_rms_norm(ctx, x, 1e-6f/D), 1.0f/sqrtf(D)); };
+                    ggml_tensor * q = ggml_pad_ext(ctx, l2(part(0, D, 1)), 0, 0, 0, 0, R - 1, 0, 0, 0);
+                    ggml_tensor * k = l2(part(H*D, D, R));
+                    ggml_tensor * v = ggml_pad(ctx, part(H*D*(1 + R), V, R), D - V, 0, 0, 0);
+                    ggml_tensor * g = ggml_pad(ctx, ggml_reshape_3d(ctx, in("decay", { H, T }), H, 1, T), 0, R - 1, 0, 0);
+                    ggml_tensor * state = in("state", { D, D, H });
+                    ggml_tensor * res = ggml_gated_delta_net_ext(ctx, ggml_reshape_4d(ctx, q, D, H, R*T, 1), ggml_reshape_4d(ctx, k, D, H, R*T, 1), ggml_reshape_4d(ctx, v, D, H, R*T, 1),
+                            ggml_reshape_4d(ctx, g, 1, H, R*T, 1), ggml_reshape_4d(ctx, in("beta", { R*H, T }), 1, H, R*T, 1), ggml_reshape_4d(ctx, state, D, D, H, 1), nullptr, nullptr, nullptr, nullptr, false);
+                    ggml_tensor * out = ggml_view_3d(ctx, res, V, H, T, D*4, R*D*H*4, 2*D*H*4);
+                    ggml_build_forward_expand(gf, out);
+                    ggml_build_forward_expand(gf, ggml_cpy(ctx, ggml_view_1d(ctx, res, D*D*H, D*H*R*T*4), ggml_reshape_1d(ctx, state, D*D*H)));
+                    return ggml_cont_2d(ctx, out, V*H, T);
+                }, { "conv_s", "state" });
+
+                const auto got = f.run([&](ggml_context * ctx, ggml_cgraph *, const auto & in) {
+                    ggml_tensor * q = in("q", { D*H, T }), * k = in("k", { R*D*H, T }), * v = in("v", { R*V*H, T }), * conv_s = in("conv_s", { 3*CH });
+                    ggml_tensor * args[] = { q, k, v, in("conv", { 4, CH }), conv_s };
+                    ggml_tensor * mixed = ggml_custom_4d(ctx, GGML_TYPE_F32, CH/H, T, H, 1, args, 5, nullptr, 1, const_cast<char *>("ggml_internal_gdp_prep"));
+                    return internal_op(ctx, "ggml_internal_gdp_scan", V*H, T, { mixed, in("beta", { R*H, T }), in("decay", { H, T }), in("state", { D*D*H }), q, k, v, conv_s }, eps);
+                }, { "conv_s", "state" });
+
+                const std::string name = "gdp_scan, " + std::to_string(T) + " tokens, ";
+                check((name + "output").c_str(),            nmse(want, got), 1e-9);
+                check((name + "convolution state").c_str(), nmse(e.data["conv_s"], f.data["conv_s"]), 0.0);
+                check((name + "matrix state").c_str(),      nmse(e.data["state"], f.data["state"]), 1e-10);
+            }
+        }
+
         for (int64_t n_tokens : { 1, 2, 33 }) {
             const int64_t n_embd = 3072;
             runner c { backend.get(), {} };

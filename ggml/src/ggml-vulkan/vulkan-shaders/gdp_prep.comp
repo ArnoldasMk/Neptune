@@ -1,0 +1,79 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// ggml_internal_gdp_prep: the inputs of the state updates of a Gated DeltaProduct layer (gdp_scan.comp) for all tokens:
+// causal convolution over 4 tokens + silu of q, the keys and the values, norm of q and the keys.
+// A subgroup has 128 channels (two per invocation) of 8 tokens. The result has all inputs of a head in one piece: [q, 3 keys, 3 values][token][head]
+
+#define D 128
+#define V 64
+#define R 3
+#define CH (D + R*D + R*V)
+#define NT 8
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict readonly  buffer RF32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) restrict readonly  buffer RV4  { vec4  v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict writeonly buffer WF32 { float v[]; };
+
+layout(push_constant) uniform parameter {
+    uint64_t q;      // [D*H, T]
+    uint64_t k;      // [D*H*R, T]
+    uint64_t val;    // [V*H*R, T]
+    uint64_t conv;   // [4, D*H + D*H*R + V*H*R]
+    uint64_t conv_s; // [3, D*H + D*H*R + V*H*R]
+    uint64_t dst;    // [CH, T, H]
+    uint     H;
+    uint     T;
+} p;
+
+void main() {
+    const uint c  = gl_LocalInvocationIndex;
+    const uint b  = gl_WorkGroupID.x;
+    const uint t0 = gl_WorkGroupID.y*NT;
+    const uint H  = p.H;
+    const bool iq = b < H;
+    const bool ik = !iq && b < H*(1 + R);
+    // the first channel of the block in its tensor, the values of a block belong to two heads
+    const uint first  = iq ? b*D : ik ? (b - H)*D : (b - H*(1 + R))*D;
+    const uint stride = iq ? D*H : ik ? D*H*R : V*H*R;
+    const uint global = iq ? 0 : ik ? D*H : D*H*(1 + R);
+    const uint64_t addr = iq ? p.q : ik ? p.k : p.val;
+
+    float x[2][NT + 3];
+    vec4  w[2];
+    uint  out_pos[2];
+    [[unroll]] for (uint i = 0; i < 2; ++i) {
+        const uint ch = first + i*64 + c;
+        w[i] = RV4(p.conv).v[global + ch];
+        [[unroll]] for (uint j = 0; j < NT + 3; ++j) {
+            const int t = int(t0 + j) - 3;
+            x[i][j] = t < 0 ? RF32(p.conv_s).v[(global + ch)*3 + uint(t + 3)] : t < int(p.T) ? RF32(addr).v[uint(t)*stride + ch] : 0.0;
+        }
+        const uint width = iq || ik ? D : V;
+        const uint row   = ch / width; // step*H + head
+        out_pos[i] = (row % H)*p.T*CH + (iq ? 0 : ik ? D*(1 + row/H) : D*(1 + R) + V*(row/H)) + ch % width;
+    }
+    [[unroll]] for (uint j = 0; j < NT; ++j) {
+        if (t0 + j >= p.T) {
+            break;
+        }
+        vec2 m;
+        [[unroll]] for (uint i = 0; i < 2; ++i) {
+            m[i] = dot(vec4(x[i][j], x[i][j + 1], x[i][j + 2], x[i][j + 3]), w[i]);
+        }
+        m = m / (1.0 + exp(-m));
+        if (iq || ik) {
+            m *= inversesqrt(subgroupAdd(dot(m, m)) + 1e-6);
+        }
+        [[unroll]] for (uint i = 0; i < 2; ++i) {
+            WF32(p.dst).v[out_pos[i] + (t0 + j)*CH] = m[i];
+        }
+    }
+}

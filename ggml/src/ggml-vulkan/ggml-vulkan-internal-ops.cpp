@@ -650,6 +650,57 @@ static void ggml_vk_hc_write(ggml_backend_vk_context * ctx, vk_context & subctx,
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_hc_write, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { std::min(n_wg, 65535u), CEIL_DIV(n_wg, 65535u), 1 });
 }
 
+// ggml_internal_gdp_prep: src q [128*H, T], k [3*128*H, T], v [3*64*H, T], conv [4, ch], conv_s [3, ch], result [704, T, H]
+static bool ggml_vk_gdp_prep_supported(const vk_device & device, const ggml_tensor * op) {
+    if (device->pipeline_gdp_prep == nullptr || op->src[4] == nullptr || op->ne[0] != 704) {
+        return false;
+    }
+    const int64_t T  = op->ne[1];
+    const int64_t H  = op->ne[2];
+    const int64_t ch = 704*H;
+    return H % 2 == 0 && ggml_vk_f32_contiguous(op, ch*T) && ggml_vk_f32_contiguous(op->src[0], 128*H*T) && ggml_vk_f32_contiguous(op->src[1], 3*128*H*T) &&
+        ggml_vk_f32_contiguous(op->src[2], 3*64*H*T) && ggml_vk_f32_contiguous(op->src[3], 4*ch) && ggml_vk_f32_contiguous(op->src[4], 3*ch);
+}
+
+static void ggml_vk_gdp_prep(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    vk_op_gdp_prep_push_constants pc = {};
+    for (int i = 0; i < 5; ++i) {
+        pc.src[i] = ggml_vk_tensor_bda(ctx, dst->src[i]);
+    }
+    pc.dst = ggml_vk_tensor_bda(ctx, dst);
+    pc.T   = (uint32_t) dst->ne[1];
+    pc.H   = (uint32_t) dst->ne[2];
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_gdp_prep, 1);
+    // blocks of 128 channels, and of 8 tokens
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_gdp_prep, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H*704/128, CEIL_DIV(pc.T, 8u), 1 });
+}
+
+// ggml_internal_gdp_scan: src the result of gdp_prep, beta [3*H, T], decay [H, T], state [128, 128, H], q, k, v, conv_s, result [64*H, T]
+static bool ggml_vk_gdp_scan_supported(const vk_device & device, const ggml_tensor * op) {
+    if (device->pipeline_gdp_scan == nullptr || op->src[7] == nullptr || op->src[0]->ne[0] != 704) {
+        return false;
+    }
+    const int64_t T  = op->src[0]->ne[1];
+    const int64_t H  = op->src[0]->ne[2];
+    const int64_t ch = 704*H;
+    return ggml_vk_f32_contiguous(op, 64*H*T) && ggml_vk_f32_contiguous(op->src[0], ch*T) && ggml_vk_f32_contiguous(op->src[1], 3*H*T) && ggml_vk_f32_contiguous(op->src[2], H*T) &&
+        ggml_vk_f32_contiguous(op->src[3], 128*128*H) && ggml_vk_f32_contiguous(op->src[4], 128*H*T) && ggml_vk_f32_contiguous(op->src[5], 3*128*H*T) &&
+        ggml_vk_f32_contiguous(op->src[6], 3*64*H*T) && ggml_vk_f32_contiguous(op->src[7], 3*ch);
+}
+
+static void ggml_vk_gdp_scan(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    vk_op_gdp_scan_push_constants pc = {};
+    for (int i = 0; i < 8; ++i) {
+        pc.src[i] = ggml_vk_tensor_bda(ctx, dst->src[i]);
+    }
+    pc.dst   = ggml_vk_tensor_bda(ctx, dst);
+    pc.T     = (uint32_t) dst->src[0]->ne[1];
+    pc.H     = (uint32_t) dst->src[0]->ne[2];
+    pc.scale = 1.0f/sqrtf(128.0f); // as in ggml_gated_delta_net
+    ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_gdp_scan, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_gdp_scan, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H, 16, 1 });
+}
+
 // ggml_internal_expert_mul: MUL_MAT_ID of MXFP4 experts for many tokens, src experts, activations, ids. Params: scale_in, scale_out
 //   scale_out > 0: F32 activations, the result is relu(scale_out*tanh(scale_in*x))^2 as F16
 //   else:          F16 activations, F32 result
@@ -853,6 +904,9 @@ std::vector<const ggml_tensor *> ggml_vk_internal_op_writes(const ggml_tensor * 
     if (ggml_vk_internal_op_is(node, "ggml_internal_gdp_step")) {
         return { node->src[7], node->src[8] }; // the states
     }
+    if (ggml_vk_internal_op_is(node, "ggml_internal_gdp_scan")) {
+        return { node->src[3], node->src[7] }; // the states
+    }
     if (ggml_vk_internal_op_is(node, "ggml_internal_cache_book")) {
         return { node->src[2], node->src[3], node->src[4] }; // crf, last_use, clock
     }
@@ -870,6 +924,8 @@ static const ggml_vk_internal_op ggml_vk_internal_ops[] = {
     { "ggml_internal_cache_book",   ggml_vk_cache_book_supported,   ggml_vk_cache_book   },
     { "ggml_internal_cache_fill",   ggml_vk_cache_fill_supported,   ggml_vk_cache_fill   },
     { "ggml_internal_gdp_step",     ggml_vk_gdp_step_supported,     ggml_vk_gdp_step     },
+    { "ggml_internal_gdp_prep",     ggml_vk_gdp_prep_supported,     ggml_vk_gdp_prep     },
+    { "ggml_internal_gdp_scan",     ggml_vk_gdp_scan_supported,     ggml_vk_gdp_scan     },
     { "ggml_internal_cell_mask",    ggml_vk_cell_mask_supported,    ggml_vk_cell_mask    },
     { "ggml_internal_hc_read",      ggml_vk_hc_read_supported,      ggml_vk_hc_read      },
     { "ggml_internal_hc_write",     ggml_vk_hc_write_supported,     ggml_vk_hc_write     },
