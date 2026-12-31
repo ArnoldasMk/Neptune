@@ -4015,7 +4015,7 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             }
             if (vec.size() == 3) {
                 ggml_vk_create_pipeline(device, vec[2].aligned, name, len, data, "main", id ? mul_mat_id_param_count : 4,
-                    id ? sizeof(vk_mat_mat_id_push_constants) : sizeof(vk_mat_mat_push_constants), { 256, 64, 1 }, { 256, 256, 64 }, 1, false, true, 64);
+                    id ? sizeof(vk_mat_mat_id_push_constants) : sizeof(vk_mat_mat_push_constants), { 256, id ? 64u : 128u, 1 }, { id ? 256u : 512u, 256, id ? 64u : 128u }, 1, false, true, 64);
             }
         };
         create_wave(GGML_TYPE_Q8_0,  false, "matmul_wave_q8_0",     matmul_wave_q8_0_len,     matmul_wave_q8_0_data);

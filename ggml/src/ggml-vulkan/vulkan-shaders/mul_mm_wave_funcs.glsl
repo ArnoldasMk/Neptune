@@ -17,6 +17,9 @@ void store_a(const uint k, const uint row, const f16vec2 v) {
 uint raw[17];
 
 void load_a(const uint pos_a, const uint k, const bool row_ok) {
+    if (gl_LocalInvocationIndex >= BM) {
+        return; // the waves after the first four only use the rows
+    }
     if (k % CHUNK_K == 0) {
         if (row_ok) {
             raw = data_a[pos_a + k / CHUNK_K].v;
