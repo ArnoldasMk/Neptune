@@ -2,6 +2,7 @@
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
+#include "llama-moe-cache.h"
 
 void llama_model_nemochonk::load_arch_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,  hparams.f_norm_rms_eps);
@@ -450,7 +451,14 @@ private:
 void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * inp) {
     static const char * env = getenv("LLAMA_NEMOCHONK_ATTN_CHUNK");
     attn_chunk = env != nullptr ? atoll(env) : 0;
+    // a second number is for the ubatches that hold the experts of the whole graph in the compute buffer
+    static const char * env_routed = env != nullptr ? strchr(env, ',') : nullptr;
+    if (env_routed != nullptr && moe_cache != nullptr && moe_cache->routes(n_tokens)) {
+        attn_chunk = atoll(env_routed + 1);
+    }
     const auto * mctx_attn = inp->mctx->get_attn();
+    // the scores (F32) and the mask (F16)
+    size_attn = (size_t) 6*n_tokens*mctx_attn->get_n_kv();
     // a graph without a memory state (reserve) gets the general form
     const bool prefix = attn_chunk > 0 && ubatch.n_seqs_unq == 1 && !ubatch.is_pos_2d() && cparams.causal_attn && !hparams.use_alibi && mctx_attn->is_prefix();
     if (attn_chunk <= 0 || (n_tokens <= attn_chunk && (!prefix || n_tokens > 8)) || !cparams.flash_attn || !loras->empty() || inp->get_attn()->self_attn_mask.rows != nullptr ||
@@ -467,6 +475,7 @@ void llama_model_nemochonk::graph::build_mask_dev(llm_graph_input_mem_hybrid * i
             }
         }
     }
+    size_attn = (size_t) 6*std::min(n_tokens, attn_chunk)*mctx_attn->get_n_kv();
     if (prefix) {
         auto first = std::make_unique<llm_graph_input_first_cell>(mctx_attn, mctx_attn->get_n_kv(), n_tokens);
         first->cell = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 1);

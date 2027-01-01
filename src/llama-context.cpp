@@ -920,6 +920,14 @@ void llama_context::sched_new(const sched_params & params) {
 
         LLAMA_LOG_INFO("%s: sharing the compute buffers of the parent context\n", __func__);
 
+        for (size_t i = 0; i < backend_ptrs.size(); i++) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
+            auto * share_fn = (void (*)(ggml_backend_t, ggml_backend_t)) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_share_scratch");
+            if (share_fn != nullptr) {
+                share_fn(backend_ptrs[i], parent->backend_ptrs[i]);
+            }
+        }
+
         // the first reservation can grow the shared compute buffers
         sched_sync_family();
     }
@@ -1222,6 +1230,20 @@ void llama_context::sched_reserve() {
             LLAMA_LOG_INFO("%s: %10s compute buffer size = %8.2f MiB\n", __func__,
                     ggml_backend_buft_name(buft),
                     backend_buf_exp_size[i] / 1024.0 / 1024.0);
+        }
+    }
+
+    // the graphs with copied experts fit in the buffer of the largest ubatch
+    if (moe_cache && !model.no_alloc() && cparams.n_ubatch > 1) {
+        size_t size = 0;
+        for (size_t i = 0; i < backend_ptrs.size(); ++i) {
+            ggml_backend_dev_t dev = ggml_backend_get_device(backend_ptrs[i]);
+            if (dev != nullptr && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_CPU) {
+                size = std::max(size, backend_buf_exp_size[i]);
+            }
+        }
+        if (size > 0) {
+            moe_cache->route_limit(size);
         }
     }
 

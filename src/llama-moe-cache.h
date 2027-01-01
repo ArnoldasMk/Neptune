@@ -78,6 +78,11 @@ public:
     // large ubatches of a draft context stream their experts through the cache of the target, if this one has no room for all experts of a layer
     void stream_share(llama_moe_cache & parent);
 
+    // the graphs with experts that are copied after the routing get no larger than this, see build_routed
+    void route_limit(size_t size);
+    // true if build_routed is for ubatches of this size
+    bool routes(uint32_t n_tokens) const;
+
     // true while build_experts builds the experts of a layer that streams them, see llama_moe_cache_lookup::stream
     bool streaming() const;
 

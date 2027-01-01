@@ -3800,6 +3800,14 @@ void llama_moe_cache::stream_share(llama_moe_cache & parent) {
     }
 }
 
+void llama_moe_cache::route_limit(size_t size) {
+    pimpl->route_mib = std::min(pimpl->route_mib, size/1048576.0);
+}
+
+bool llama_moe_cache::routes(uint32_t n_tokens) const {
+    return pimpl->route_max > 0 && n_tokens >= pimpl->route_min && n_tokens <= pimpl->route_max;
+}
+
 bool llama_moe_cache::streaming() const {
     return pimpl->stream_dep != nullptr;
 }
@@ -3827,9 +3835,9 @@ llama_moe_cache::routed llama_moe_cache::build_routed(const llm_graph_context & 
     }
     if (inp == nullptr) {
         inp = (impl::routed_input *) g.res->add_input(std::make_unique<impl::routed_input>());
-        // the rest of the graph needs about 0.29 MiB for each token
+        // the rest of the graph needs up to 0.19 MiB for each token
         const double  mib    = (w[0]->nb[2] + w[1]->nb[2])/1048576.0;
-        const int64_t n_bank = std::min<int64_t>({ w[0]->ne[2], n_tokens*ids->ne[0], (int64_t) ((c.route_mib - 30.0 - 0.29*n_tokens)/mib) });
+        const int64_t n_bank = std::min<int64_t>({ w[0]->ne[2], n_tokens*ids->ne[0], (int64_t) ((c.route_mib - 30.0 - 0.19*n_tokens - g.size_attn/1048576.0)/mib) });
         for (int ip = 0; ip < 2; ++ip) {
             inp->bank[ip] = ggml_new_tensor_3d(ctx, w[ip]->type, w[ip]->ne[0], w[ip]->ne[1], std::max<int64_t>(1, n_bank));
             ggml_set_input(inp->bank[ip]);

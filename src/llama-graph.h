@@ -1140,6 +1140,9 @@ ggml_tensor * build_rows_in_cell_order(ggml_context * ctx, ggml_tensor * top_k, 
 struct llm_graph_context {
     const llama_model & model;
 
+    // memory of the attention that grows with the KV cache, for the size of the graph in llama_moe_cache::build_routed
+    size_t size_attn = 0;
+
     const llama_hparams & hparams;
     const llama_cparams & cparams;
     const llama_ubatch  & ubatch;

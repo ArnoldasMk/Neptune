@@ -449,8 +449,10 @@ static size_t ggml_vbuffer_size(struct vbuffer * buf) {
 static bool ggml_gallocr_keep_chunks(void);
 
 // graphs of other shapes pack their tensors a little differently: some room avoids that a large chunk is replaced for a few MiB
+// GGML_ALLOC_KEEP_CHUNKS=2: no room, for a reserve that covers all graphs
 static size_t ggml_vbuffer_chunk_room(size_t size) {
-    return ggml_gallocr_keep_chunks() && size >= 256*1024*1024 ? size + size/16 : size;
+    const char * env = getenv("GGML_ALLOC_KEEP_CHUNKS");
+    return ggml_gallocr_keep_chunks() && atoi(env) < 2 && size >= 256*1024*1024 ? size + size/16 : size;
 }
 
 // with min_sizes, every chunk n is at least min_sizes[n] bytes
@@ -1069,6 +1071,8 @@ static bool ggml_gallocr_reserve_n_impl(
                 }
             }
             if (ggml_gallocr_keep_chunks() && !no_alloc && galloc->buffers[i] != NULL) {
+                GGML_LOG_WARN("%s: a graph needs more than the %s buffer of %.1f MiB, a chunk of it is allocated again\n",
+                    __func__, ggml_backend_buft_name(galloc->bufts[i]), ggml_vbuffer_size(galloc->buffers[i]) / 1024.0 / 1024.0);
                 galloc->pool->gen++;
                 if (!ggml_vbuffer_grow(galloc->buffers[i], galloc->bufts[i], galloc->buf_tallocs[i], GGML_BACKEND_BUFFER_USAGE_COMPUTE)) {
                     GGML_LOG_ERROR("%s: failed to grow %s buffer to size %zu\n", __func__, ggml_backend_buft_name(galloc->bufts[i]), new_size);
