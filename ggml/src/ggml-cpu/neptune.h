@@ -68,6 +68,24 @@ void ggml_neptune_moe_run(struct ggml_tensor * dst, int ith, int nth, void * use
 // computes the call of begin with n_threads threads that belong to m. false if it cannot, then ggml_neptune_moe_run must be called by other threads
 bool ggml_neptune_moe_compute(struct ggml_neptune_moe * m, int n_threads);
 
+// the same chain for a part of the experts of a batch of any size, and the weighted sum of their results for each token
+struct ggml_neptune_moe_batch {
+    int n_tokens;
+    int n_experts;
+    const int32_t * expert; // [n_experts], all different
+    const int32_t * first;  // [n_experts + 1], the rows of expert i are first[i] to first[i + 1] - 1
+    const int32_t * token;  // [rows], the token of each row, ascending within an expert
+    const float   * weight; // [rows]
+    const float   * x;      // [n_in, n_tokens], must stay until the end of the call
+    float         * out;    // [n_in, n_tokens], zero for the tokens without a row
+};
+
+// starts the batch on n_threads threads that belong to m and returns. false if it cannot. The arrays of b must stay until the end of the call
+bool ggml_neptune_moe_batch_start(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const struct ggml_neptune_moe_batch * b, int n_threads);
+void ggml_neptune_moe_batch_wait (struct ggml_neptune_moe * m);
+
+typedef bool (*ggml_neptune_moe_batch_start_t)(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const struct ggml_neptune_moe_batch * b, int n_threads);
+typedef void (*ggml_neptune_moe_batch_wait_t) (struct ggml_neptune_moe * m);
 typedef struct ggml_neptune_moe * (*ggml_neptune_moe_new_t)(int n_nodes, const void * node_cpus);
 typedef void (*ggml_neptune_moe_free_t)(struct ggml_neptune_moe * m);
 typedef void (*ggml_neptune_moe_begin_t)(struct ggml_neptune_moe * m, const struct ggml_neptune_moe_layer * l, const float * x, const int32_t * ids, int n_used, int n_tokens, float * out);

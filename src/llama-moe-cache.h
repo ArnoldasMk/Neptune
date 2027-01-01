@@ -2,6 +2,7 @@
 
 #include "ggml-backend.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
@@ -82,6 +83,17 @@ public:
 
     // the MUL_MAT_ID with the experts w that are copied to the device while the graph computes
     // up, relu(scale_out*tanh(scale_in*x))^2 and down in two nodes with F16 values between them. nullptr if the device cannot
+    // the routed experts of a prompt of medium size: the host reads the ids, computes the experts of few tokens and copies the others to the device,
+    // while the device runs the nodes that overlap() adds. Then the device computes the copied experts.
+    // host is the weighted sum of the experts of the host [n_embd, n_tokens], experts the other results [n_embd, n_expert_used, n_tokens],
+    // zero for the experts of the host. nullptr if this is not used for the ubatch
+    struct routed {
+        ggml_tensor * host    = nullptr;
+        ggml_tensor * experts = nullptr;
+    };
+    routed build_routed(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * weights,
+            float scale_in, float scale_out, const std::function<void()> & overlap) const;
+
     ggml_tensor * build_stream_experts(const llm_graph_context & g, const ggml_tensor * up, const ggml_tensor * down, ggml_tensor * cur, ggml_tensor * ids, float scale_in, float scale_out, int32_t il) const;
 
     ggml_tensor * build_stream_mul_mat_id(const llm_graph_context & g, const ggml_tensor * w, ggml_tensor * cur, ggml_tensor * ids, int32_t il) const;

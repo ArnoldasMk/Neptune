@@ -21433,6 +21433,12 @@ static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const
     if (strcmp(name, "ggml_backend_dev_coherent_host_buffer_type") == 0) {
         return (void *) ggml_backend_vk_coherent_host_buffer_type;
     }
+    if (strcmp(name, "ggml_backend_host_copies_start") == 0) {
+        return (void *) ggml_backend_vk_host_copies_start;
+    }
+    if (strcmp(name, "ggml_backend_host_copies_wait") == 0) {
+        return (void *) ggml_backend_vk_host_copies_wait;
+    }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *) ggml_backend_vk_get_features;
     }

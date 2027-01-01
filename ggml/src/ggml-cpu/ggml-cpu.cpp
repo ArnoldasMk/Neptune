@@ -766,6 +766,12 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     if (strcmp(name, "ggml_neptune_mxfp4_to_columns") == 0) {
         return (void *) ggml_neptune_mxfp4_to_columns;
     }
+    if (strcmp(name, "ggml_neptune_moe_batch_start") == 0) {
+        return (void *) ggml_neptune_moe_batch_start;
+    }
+    if (strcmp(name, "ggml_neptune_moe_batch_wait") == 0) {
+        return (void *) ggml_neptune_moe_batch_wait;
+    }
     if (strcmp(name, "ggml_neptune_moe_free") == 0) {
         return (void *) ggml_neptune_moe_free;
     }

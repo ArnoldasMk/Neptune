@@ -2625,8 +2625,14 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
     ggml_build_forward_expand(gf, cur);
 
+    llama_moe_cache::routed routed;
+    if (moe_cache != nullptr && type_op == LLM_FFN_RELU_SQR && hparams.relu_clamp > 0.0f && !weight_before_ffn && !down_exps_b && !post_exp_norm && !llm_arch_mmid_down_bf16(arch)) {
+        routed = moe_cache->build_routed(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn, up_exps_b || gate_exps_b || gate_up_exps_b },
+                cur, selected_experts, weights, 1.0f/hparams.relu_clamp, hparams.relu_clamp, moe_overlap);
+    }
+
     // the experts of host-resident layers may be read from the MoE cache (see llama_moe_cache::build_lookup)
-    const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
+    const llama_moe_cache_lookup cache = moe_cache == nullptr || routed.host != nullptr ? llama_moe_cache_lookup{} :
         moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn, up_exps_b || gate_exps_b || gate_up_exps_b }, selected_experts);
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
@@ -2797,7 +2803,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         return experts;
     };
 
-    ggml_tensor * experts = cache.slots == nullptr ?
+    ggml_tensor * experts = routed.experts != nullptr ? routed.experts : cache.slots == nullptr ?
         build_experts(cur, selected_experts, nullptr, true) :
         moe_cache->build_experts(*this, cache, cur, selected_experts,
                 [](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached, void * user_data) {
@@ -2832,7 +2838,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     // the experts that the host computes are read below: nodes that do not depend on them can run meanwhile
-    if (moe_overlap) {
+    if (moe_overlap && routed.host == nullptr) {
         moe_overlap();
     }
 
@@ -2865,6 +2871,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (n_expert_used_il == 1) {
         // avoid returning a non-contiguous tensor
         moe_out = ggml_cont(ctx0, moe_out);
+    }
+
+    if (routed.host != nullptr) {
+        moe_out = ggml_add(ctx0, moe_out, routed.host);
     }
 
     cb(moe_out, "ffn_moe_out", il);

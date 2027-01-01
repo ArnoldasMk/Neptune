@@ -8,6 +8,7 @@
 #include "llama-model.h"
 
 #include "../ggml/src/ggml-cpu/neptune.h" // Neptune: types only, the functions come from the CPU backend
+#include "../ggml/src/ggml-host-copy.h"
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "ggml-cpu.h"
@@ -1196,6 +1197,8 @@ struct llama_moe_cache::impl {
         ggml_neptune_moe_free_t  fused_free  = nullptr;
         ggml_neptune_moe_begin_t fused_begin = nullptr;
         ggml_custom_op_t         fused_run   = nullptr;
+        ggml_neptune_moe_batch_start_t batch_start = nullptr;
+        ggml_neptune_moe_batch_wait_t  batch_wait  = nullptr;
         ggml_neptune_moe_compute_t fused_compute = nullptr; // threads of its own, nullptr: those of the backend
         ggml_context_ptr         fused_ctx;
         ggml_backend_buffer_ptr  fused_buf;
@@ -1295,6 +1298,208 @@ struct llama_moe_cache::impl {
             return;
         }
         LLAMA_LOG_INFO("%s: ubatches of at least %u tokens stream the experts through the cache\n", __func__, stream_min);
+    }
+
+    // LLAMA_MOE_CACHE_ROUTE=A,B: ubatches of A to B tokens copy only the experts that they use, see build_routed. It needs the experts of init_fused.
+    // LLAMA_MOE_CACHE_ROUTE_COST=R,C,U,G: microseconds of the host to read an expert and to compute it for a token, of the device to copy an expert
+    // and to compute it for a token. LLAMA_MOE_CACHE_ROUTE_MIB: memory of the graph with the copied experts.
+    uint32_t route_min = 0;
+    uint32_t route_max = 0;
+    double   route_cost[4] = { 45.0, 15.0, 300.0, 1.0 }; // measured on a Threadripper 2990WX with PCIe 3.0 x16
+    double   route_mib     = 850.0;
+    bool (*host_copies_start)(ggml_backend_t, const ggml_internal_host_copy *, int) = nullptr;
+    void (*host_copies_wait) (ggml_backend_t) = nullptr;
+
+    // a layer of a graph
+    struct routed_layer {
+        const impl * cache = nullptr;
+        ggml_backend_t backend = nullptr;
+        ggml_neptune_moe_layer layer = {};
+        const ggml_tensor * w[2]    = {}; // up and down
+        ggml_tensor       * bank[2] = {};
+        int32_t n_threads = 1;
+        bool    host = false; // a batch runs
+
+        // the experts of the host by expert, see ggml_neptune_moe_batch
+        ggml_neptune_moe_batch batch = {};
+        std::vector<int32_t> expert, first, token;
+        std::vector<float>   weight, out;
+        std::vector<ggml_internal_host_copy> copies;
+        int64_t t_start = 0;
+    };
+
+    struct routed_input : public llm_graph_input_i {
+        void set_input(const llama_ubatch * ubatch) override { GGML_UNUSED(ubatch); }
+        bool can_reuse(const llm_graph_params & params) override { GGML_UNUSED(params); return true; }
+        ggml_tensor * bank[2] = {};
+        std::vector<std::unique_ptr<routed_layer>> layers;
+    };
+
+    void init_routed() {
+        const char * env = getenv("LLAMA_MOE_CACHE_ROUTE");
+        int a = 0;
+        int b = 0;
+        if (env == nullptr || sscanf(env, "%d,%d", &a, &b) != 2 || a <= (int) max_in_graph || b < a) {
+            return;
+        }
+        if (const char * cost = getenv("LLAMA_MOE_CACHE_ROUTE_COST")) {
+            sscanf(cost, "%lf,%lf,%lf,%lf", &route_cost[0], &route_cost[1], &route_cost[2], &route_cost[3]);
+        }
+        if (const char * mib = getenv("LLAMA_MOE_CACHE_ROUTE_MIB")) {
+            route_mib = atof(mib);
+        }
+        if (hp.fused == nullptr || hp.batch_start == nullptr || hp.batch_wait == nullptr || devices.size() != 1) {
+            LLAMA_LOG_WARN("%s: not used, it needs LLAMA_MOE_CACHE_FUSED=1 and one device\n", __func__);
+            return;
+        }
+        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(devices[0].backend));
+        host_copies_start = (decltype(host_copies_start)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_host_copies_start");
+        host_copies_wait  = (decltype(host_copies_wait))  ggml_backend_reg_get_proc_address(reg, "ggml_backend_host_copies_wait");
+        // without copies it only tells if the device has a second queue
+        if (host_copies_start == nullptr || host_copies_wait == nullptr || !host_copies_start(devices[0].backend, nullptr, 0)) {
+            LLAMA_LOG_WARN("%s: not used, the device has no second queue for the copies\n", __func__);
+            return;
+        }
+        route_min = a;
+        route_max = b;
+        LLAMA_LOG_INFO("%s: ubatches of %u to %u tokens copy the experts after the routing\n", __func__, route_min, route_max);
+    }
+
+    // reads the ids, starts the copies and the experts of the host. dst: the place of each expert in the banks, -1 for those of the host
+    static void routed_start(ggml_tensor * dst, int ith, int nth, void * userdata) {
+        GGML_UNUSED(nth);
+        if (ith != 0) {
+            return;
+        }
+        routed_layer & r = *(routed_layer *) userdata;
+        const impl & c = *r.cache;
+        const ggml_tensor * ids     = dst->src[0];
+        const ggml_tensor * x       = dst->src[1];
+        const ggml_tensor * weights = dst->src[2];
+        const int n_used   = dst->ne[0];
+        const int n_tokens = dst->ne[1];
+        const int n_expert = r.w[0]->ne[2];
+        const int n_slots  = r.bank[0]->ne[2];
+        r.t_start = ggml_time_us();
+
+        auto id_of = [&](int k, int t) { return *(const int32_t *) ((const char *) ids->data + t*ids->nb[1] + k*ids->nb[0]); };
+        std::vector<int32_t> count(n_expert, 0);
+        for (int t = 0; t < n_tokens; ++t) {
+            for (int k = 0; k < n_used; ++k) {
+                count[id_of(k, t)]++;
+            }
+        }
+        std::vector<int32_t> order;
+        for (int e = 0; e < n_expert; ++e) {
+            if (count[e] > 0) {
+                order.push_back(e);
+            }
+        }
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return count[a] < count[b]; });
+
+        // the host takes the experts of the fewest tokens, as many as make both sides end at about the same time
+        const int n = order.size();
+        int64_t rows_dev = (int64_t) n_used*n_tokens;
+        double  t_host   = 0.0;
+        double  t_best   = INFINITY;
+        int     n_host   = n;
+        for (int i = 0; i <= n; ++i) {
+            const double t = std::max(t_host, (n - i)*c.route_cost[2]) + rows_dev*c.route_cost[3];
+            if (n - i <= n_slots && t < t_best) {
+                t_best = t;
+                n_host = i;
+            }
+            if (i < n) {
+                t_host   += c.route_cost[0] + count[order[i]]*c.route_cost[1];
+                rows_dev -= count[order[i]];
+            }
+        }
+
+        std::vector<int32_t> slot(n_expert, -1);
+        std::sort(order.begin() + n_host, order.end());
+        r.copies.clear();
+        for (int ip = 0; ip < 2; ++ip) {
+            const size_t size = r.w[ip]->nb[2];
+            for (int i = n_host; i < n; ++i) {
+                slot[order[i]] = i - n_host;
+                const uint8_t * src = (const uint8_t *) r.w[ip]->data + order[i]*size;
+                r.copies.push_back({ src, r.bank[ip], (i - n_host)*size, size });
+            }
+        }
+        if (!r.copies.empty() && !c.host_copies_start(r.backend, r.copies.data(), r.copies.size())) {
+            GGML_ABORT("failed to copy the experts");
+        }
+
+        r.host = n_host > 0;
+        if (r.host) {
+            std::vector<int32_t> row(n_expert, -1); // the next row of each expert of the host
+            r.expert.assign(order.begin(), order.begin() + n_host);
+            r.first.assign(1, 0);
+            for (int32_t e : r.expert) {
+                row[e] = r.first.back();
+                r.first.push_back(row[e] + count[e]);
+            }
+            r.token.resize(r.first.back());
+            r.weight.resize(r.first.back());
+            for (int t = 0; t < n_tokens; ++t) {
+                for (int k = 0; k < n_used; ++k) {
+                    int32_t & i = row[id_of(k, t)];
+                    if (i >= 0) {
+                        r.token [i] = t;
+                        r.weight[i] = *(const float *) ((const char *) weights->data + t*weights->nb[2] + k*weights->nb[1]);
+                        i++;
+                    }
+                }
+            }
+            r.out.resize((size_t) n_tokens*x->ne[0]);
+            r.batch = { n_tokens, n_host, r.expert.data(), r.first.data(), r.token.data(), r.weight.data(), (const float *) x->data, r.out.data() };
+            if (!c.hp.batch_start(c.hp.fused, &r.layer, &r.batch, r.n_threads)) {
+                GGML_ABORT("failed to start the experts of the host");
+            }
+        }
+        for (int t = 0; t < n_tokens; ++t) {
+            for (int k = 0; k < n_used; ++k) {
+                ((int32_t *) dst->data)[t*n_used + k] = slot[id_of(k, t)];
+            }
+        }
+    }
+
+    static void routed_finish(ggml_tensor * dst, int ith, int nth, void * userdata) {
+        GGML_UNUSED(nth);
+        if (ith != 0) {
+            return;
+        }
+        routed_layer & r = *(routed_layer *) userdata;
+        const impl & c = *r.cache;
+        const int64_t t0 = ggml_time_us();
+        if (r.host) {
+            c.hp.batch_wait(c.hp.fused);
+            memcpy(dst->data, r.out.data(), ggml_nbytes(dst));
+        } else {
+            memset(dst->data, 0, ggml_nbytes(dst));
+        }
+        const int64_t t1 = ggml_time_us();
+        if (!r.copies.empty()) {
+            c.host_copies_wait(r.backend);
+        }
+        // LLAMA_MOE_CACHE_ROUTE_PROF=1 logs the sums of each 28 layers
+        static const bool prof = getenv("LLAMA_MOE_CACHE_ROUTE_PROF") != nullptr;
+        if (prof) {
+            static int n = 0;
+            static int64_t s[6] = {};
+            s[0] += r.copies.size()/2;
+            s[1] += r.host ? r.batch.n_experts : 0;
+            s[2] += r.host ? r.first.back() : 0;
+            s[3] += t0 - r.t_start;
+            s[4] += t1 - t0;
+            s[5] += ggml_time_us() - t1;
+            if (++n == 28) {
+                LLAMA_LOG_INFO("route_prof: %d tokens, copied %d, host %d experts %d rows, until finish %.1f ms, then wait for the host %.1f ms, for the copies %.1f ms\n",
+                    (int) dst->ne[1], (int) s[0], (int) s[1], (int) s[2], s[3]*1e-3, s[4]*1e-3, s[5]*1e-3);
+                n = 0;
+                std::fill(s, s + 6, 0);
+            }
+        }
     }
 
     // w: host experts, ip: their bank. The bank holds them from this node on
@@ -1786,6 +1991,7 @@ struct llama_moe_cache::impl {
             init_dev((int32_t) ig, no_alloc);
         }
         init_stream();
+        init_routed();
 
         // as weights, the ops that read the banks run on the device and the slot maps are copied with the copy callback
         for (device & d : devices) {
@@ -2055,6 +2261,8 @@ struct llama_moe_cache::impl {
         if (fused_new == nullptr || hp.fused_free == nullptr || hp.fused_begin == nullptr || hp.fused_run == nullptr) {
             return false;
         }
+        hp.batch_start = (ggml_neptune_moe_batch_start_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_batch_start");
+        hp.batch_wait  = (ggml_neptune_moe_batch_wait_t)  ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_moe_batch_wait");
 
         const auto to_columns = (ggml_neptune_mxfp4_to_columns_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_neptune_mxfp4_to_columns");
         const char * env_columns = getenv("LLAMA_MOE_CACHE_DOWN_COLUMNS");
@@ -3594,6 +3802,85 @@ void llama_moe_cache::stream_share(llama_moe_cache & parent) {
 
 bool llama_moe_cache::streaming() const {
     return pimpl->stream_dep != nullptr;
+}
+
+llama_moe_cache::routed llama_moe_cache::build_routed(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * weights,
+        float scale_in, float scale_out, const std::function<void()> & overlap) const {
+    const impl & c = *pimpl;
+    const uint32_t n_tokens = g.ubatch.n_tokens;
+    const int32_t  il = layer.il;
+    // the last layer can have fewer tokens than the ubatch
+    // dev.ok: the experts are in pinned memory
+    if (c.route_max == 0 || n_tokens < c.route_min || n_tokens > c.route_max || il < 0 || il >= (int32_t) c.layers.size() || c.layers[il].ig < 0 || !c.groups[c.layers[il].ig].dev.ok ||
+            c.hp.fused_layers.empty() || c.hp.fused_layers[il].n_nodes == 0 || !c.hp.fused_layers[il].down_columns ||
+            layer.gate_exps != nullptr || layer.gate_up_exps != nullptr || layer.biases || !g.loras->empty() || g.cparams.cb_eval != nullptr ||
+            !impl::host_threads_spare(g.cparams, n_tokens)) {
+        return {};
+    }
+    ggml_context * ctx = g.ctx0;
+    ggml_backend_t backend = c.backend(il);
+    const ggml_tensor * w[2] = { layer.up_exps, layer.down_exps };
+
+    impl::routed_input * inp = nullptr;
+    for (const auto & i : g.res->inputs) {
+        inp = inp != nullptr ? inp : dynamic_cast<impl::routed_input *>(i.get());
+    }
+    if (inp == nullptr) {
+        inp = (impl::routed_input *) g.res->add_input(std::make_unique<impl::routed_input>());
+        // the rest of the graph needs about 0.29 MiB for each token
+        const double  mib    = (w[0]->nb[2] + w[1]->nb[2])/1048576.0;
+        const int64_t n_bank = std::min<int64_t>({ w[0]->ne[2], n_tokens*ids->ne[0], (int64_t) ((c.route_mib - 30.0 - 0.29*n_tokens)/mib) });
+        for (int ip = 0; ip < 2; ++ip) {
+            inp->bank[ip] = ggml_new_tensor_3d(ctx, w[ip]->type, w[ip]->ne[0], w[ip]->ne[1], std::max<int64_t>(1, n_bank));
+            ggml_set_input(inp->bank[ip]);
+            ggml_format_name(inp->bank[ip], "routed_experts_%d", ip);
+            ggml_backend_sched_set_tensor_backend(g.sched, inp->bank[ip], backend);
+        }
+    }
+
+    inp->layers.push_back(std::make_unique<impl::routed_layer>());
+    impl::routed_layer & r = *inp->layers.back();
+    r.cache     = &c;
+    r.backend   = backend;
+    r.layer     = c.hp.fused_layers[il];
+    r.layer.scale_in  = scale_in;
+    r.layer.scale_out = scale_out;
+    r.n_threads = impl::host_threads(g.cparams, n_tokens);
+    for (int ip = 0; ip < 2; ++ip) {
+        r.w[ip]    = w[ip];
+        r.bank[ip] = inp->bank[ip];
+    }
+
+    ggml_tensor * args[] = { ids, cur, weights };
+    ggml_tensor * start = ggml_custom_4d(ctx, GGML_TYPE_I32, ids->ne[0], ids->ne[1], 1, 1, args, 3, impl::routed_start, 1, &r);
+    ggml_backend_sched_set_tensor_backend(g.sched, start, g.backend_cpu);
+    g.cb(start, "ffn_moe_routed_start", il);
+    ggml_build_forward_expand(g.gf, start);
+
+    if (overlap) {
+        overlap();
+    }
+
+    // cur stays until the host has finished
+    ggml_tensor * args_finish[] = { start, cur };
+    routed res;
+    res.host = ggml_custom_4d(ctx, GGML_TYPE_F32, cur->ne[0], ids->ne[1], 1, 1, args_finish, 2, impl::routed_finish, 1, &r);
+    ggml_backend_sched_set_tensor_backend(g.sched, res.host, g.backend_cpu);
+    g.cb(res.host, "ffn_moe_routed_host", il);
+    ggml_build_forward_expand(g.gf, res.host);
+
+    ggml_tensor * x = ggml_reshape_3d(ctx, cur, cur->ne[0], 1, ids->ne[1]);
+    for (int ip = 0; ip < 2; ++ip) {
+        const float in  = ip == 0 ? scale_in  : 0.0f;
+        const float out = ip == 0 ? scale_out : 0.0f;
+        ggml_tensor * a[] = { inp->bank[ip], x, start };
+        x = ggml_custom_4d(ctx, ip == 0 ? GGML_TYPE_F16 : GGML_TYPE_F32, w[ip]->ne[1], ids->ne[0], ids->ne[1], 1, a, 3, nullptr, 1, const_cast<char *>("ggml_internal_expert_mul"));
+        memcpy(&x->op_params[GGML_INTERNAL_OP_PARAMS + 0], &in,  sizeof(in));
+        memcpy(&x->op_params[GGML_INTERNAL_OP_PARAMS + 1], &out, sizeof(out));
+        ggml_backend_sched_set_tensor_backend(g.sched, x, backend);
+    }
+    res.experts = x;
+    return res;
 }
 
 ggml_tensor * llama_moe_cache::build_stream_experts(const llm_graph_context & g, const ggml_tensor * up, const ggml_tensor * down, ggml_tensor * cur, ggml_tensor * ids, float scale_in, float scale_out, int32_t il) const {

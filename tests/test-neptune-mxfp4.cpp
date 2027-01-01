@@ -107,6 +107,17 @@ static result run(int n_in, int n_out, int n_as, int n_used, int n_tok, int n_co
     return res;
 }
 
+// MXFP4 blocks with exponents of 118 to 123
+static void fill_random(uint8_t * d, size_t size, std::mt19937 & rng) {
+    uint64_t s = rng() | 1;
+    for (size_t i = 0; i < size; i += 17) {
+        uint64_t v[2];
+        for (uint64_t & x : v) { s ^= s << 13; s ^= s >> 7; s ^= s << 17; x = s; }
+        d[i] = 118 + (v[0] >> 40) % 6;
+        memcpy(d + i + 1, v, 16);
+    }
+}
+
 // the expert chain as one operation, against the same chain of ggml ops: the results must be identical
 // columns: down by column. density: share of the activations of down that are not zero, about
 static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double split, int seed, bool columns = false, double density = 0.5) {
@@ -135,10 +146,7 @@ static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double
     ggml_tensor * ws[2] = { up, down };
     for (int k = 0; k < 2; k++) {
         w[k].resize(ggml_nbytes(ws[k]));
-        for (size_t i = 0; i < w[k].size(); i += 17) {
-            w[k][i] = 118 + rng() % 6;
-            for (int j = 1; j < 17; j++) { w[k][i + j] = (uint8_t) rng(); }
-        }
+        fill_random(w[k].data(), w[k].size(), rng);
         if (k == 0 && density != 0.5) {
             // the first weight of each row moves the products up or down
             for (size_t i = 0; i < w[k].size(); i += up->nb[1]) { w[k][i] = 122; w[k][i + 1] = (w[k][i + 1] & 0xf0) | (density < 0.5 ? 15 : 7); }
@@ -222,7 +230,97 @@ static bool run_moe(int n_used, int n_tokens, int n_threads, int n_nodes, double
     return ok;
 }
 
-int main() {
+// a batch of any size, against the same chain of ggml ops and the weighted sum of its results
+static bool run_batch(int n_tokens, int n_threads, int n_nodes, double split, int n_host, int seed) {
+    const int n_in = 768, n_ff = 4096, n_as = 24, n_used = 6;
+    const float L = 3.0f;
+    std::mt19937 rng(seed);
+    ggml_backend_t cpu = ggml_backend_cpu_init();
+    ggml_backend_cpu_set_n_threads(cpu, 16);
+    ggml_context * ctx = ggml_init({ ggml_tensor_overhead()*32 + ggml_graph_overhead(), nullptr, true });
+    ggml_tensor * up   = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP4, n_in, n_ff, n_as);
+    ggml_tensor * down = ggml_new_tensor_3d(ctx, GGML_TYPE_MXFP4, n_ff, n_in, n_as);
+    ggml_tensor * x    = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_in, 1, n_tokens);
+    ggml_tensor * ids  = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tokens);
+    ggml_tensor * h    = ggml_scale(ctx, ggml_tanh(ctx, ggml_scale(ctx, ggml_mul_mat_id(ctx, up, x, ids), 1.0f/L)), L);
+    ggml_tensor * out  = ggml_mul_mat_id(ctx, down, ggml_sqr(ctx, ggml_relu(ctx, h)), ids);
+    ggml_cgraph * gf   = ggml_new_graph(ctx);
+    ggml_build_forward_expand(gf, out);
+    ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, cpu);
+    for (ggml_tensor * w : { up, down }) {
+        fill_random((uint8_t *) w->data, ggml_nbytes(w), rng);
+    }
+    std::normal_distribution<float> nd;
+    for (int64_t i = 0; i < ggml_nelements(x); i++) { ((float *) x->data)[i] = nd(rng); }
+    std::vector<int> count(n_as, 0);
+    for (int t = 0; t < n_tokens; t++) {
+        std::vector<int> e(n_as);
+        for (int i = 0; i < n_as; i++) { e[i] = i; }
+        std::shuffle(e.begin(), e.end(), rng);
+        for (int k = 0; k < n_used; k++) { ((int32_t *) ids->data)[t*n_used + k] = e[k]; count[e[k]]++; }
+    }
+    ggml_backend_graph_compute(cpu, gf);
+
+    ggml_neptune_moe_layer l = {};
+    l.n_in = n_in; l.n_ff = n_ff; l.n_nodes = n_nodes; l.scale_in = 1.0f/L; l.scale_out = L; l.down_columns = true;
+    std::vector<std::vector<uint8_t>> parts;
+    for (int i = 0; i <= n_nodes; i++) {
+        const double f = i == n_nodes ? 1.0 : i*split;
+        l.up_row[i]   = (int) std::lround(f*n_ff/128)*128;
+        l.down_row[i] = (int) std::lround(f*n_in/128)*128;
+    }
+    for (int i = 0; i < n_nodes; i++) {
+        const int nu = l.up_row[i + 1] - l.up_row[i], nd2 = l.down_row[i + 1] - l.down_row[i];
+        std::vector<uint8_t> a(nu*up->nb[1]*n_as + 64), b(nd2*down->nb[1]*n_as + 64);
+        const size_t skip = GGML_PAD((uintptr_t) b.data(), 64) - (uintptr_t) b.data();
+        for (int e = 0; e < n_as; e++) {
+            memcpy(a.data() + e*nu*up->nb[1], (const uint8_t *) up->data + e*up->nb[2] + l.up_row[i]*up->nb[1], nu*up->nb[1]);
+            for (int r = 0; r < nd2; r += 128) {
+                ggml_neptune_mxfp4_to_columns(b.data() + skip + (e*nd2 + r)*down->nb[1], (const uint8_t *) down->data + e*down->nb[2] + (l.down_row[i] + r)*down->nb[1], n_ff);
+            }
+        }
+        parts.push_back(std::move(a)); l.up[i]   = parts.back().data();
+        parts.push_back(std::move(b)); l.down[i] = parts.back().data() + skip;
+    }
+
+    // every other expert that is used, n_host at most
+    std::vector<int32_t> expert, first(1, 0), token;
+    std::vector<float> weight, res((size_t) n_in*n_tokens, -7.0f), want(res.size(), 0.0f);
+    for (int e = seed % 2; e < n_as && (int) expert.size() < n_host; e += 2) {
+        if (count[e] == 0) { continue; }
+        expert.push_back(e);
+        for (int t = 0; t < n_tokens; t++) {
+            for (int k = 0; k < n_used; k++) {
+                if (((const int32_t *) ids->data)[t*n_used + k] != e) { continue; }
+                token.push_back(t);
+                weight.push_back(0.1f + (rng() % 100)*0.01f);
+                for (int j = 0; j < n_in; j++) { // the order of the experts is the one of the sum
+                    want[(size_t) t*n_in + j] = std::fma(((const float *) out->data)[((size_t) t*n_used + k)*n_in + j], weight.back(), want[(size_t) t*n_in + j]);
+                }
+            }
+        }
+        first.push_back(token.size());
+    }
+    ggml_neptune_moe * m = ggml_neptune_moe_new(n_nodes, nullptr);
+    const ggml_neptune_moe_batch b = { n_tokens, (int) expert.size(), expert.data(), first.data(), token.data(), weight.data(), (const float *) x->data, res.data() };
+    int n_diff = 0;
+    for (int rep = 0; rep < 3; rep++) {
+        std::fill(res.begin(), res.end(), -7.0f);
+        if (!ggml_neptune_moe_batch_start(m, &l, &b, n_threads)) { n_diff = -1; break; }
+        ggml_neptune_moe_batch_wait(m);
+        for (size_t i = 0; i < res.size(); i++) { n_diff += res[i] != want[i]; }
+    }
+    printf("batch: %4d tokens, %2d threads, %d nodes, split %.2f, %2d experts, %5zu rows: %d of %zu values differ: %s\n", n_tokens, n_threads, n_nodes, split, (int) expert.size(), token.size(), n_diff, 3*res.size(), n_diff == 0 ? "OK" : "FAIL");
+    ggml_neptune_moe_free(m);
+    ggml_backend_buffer_free(buf);
+    ggml_free(ctx);
+    ggml_backend_free(cpu);
+    return n_diff == 0;
+}
+
+// test-neptune-mxfp4 batch: only the batches
+int main(int argc, char ** argv) {
+    const bool only_batch = argc > 1 && strcmp(argv[1], "batch") == 0;
     struct { int n_in, n_out, n_as, n_used, n_tok, n_cols; } shapes[] = {
         {  768, 4096, 32, 10,  1,  1 }, // up, one token
         { 4096,  768, 32, 10,  1, 10 }, // down, one token
@@ -233,6 +331,7 @@ int main() {
     };
     int n_fail = 0, n = 0;
     for (const auto & s : shapes) {
+        if (only_batch) { break; }
         for (int n_threads : { 1, 3, 16 }) {
             for (int prefetch : { 0, 1024, 100000 }) {
                 const result r = run(s.n_in, s.n_out, s.n_as, s.n_used, s.n_tok, s.n_cols, n_threads, prefetch, ++n);
@@ -245,6 +344,7 @@ int main() {
         }
     }
     for (int n_tokens : { 1, 2, 3, 4, 8 }) {
+        if (only_batch) { break; }
         for (int n_threads : { 1, 2, 5, 16 }) {
             for (int n_used : { 1, 4, 10 }) {
                 n_fail += !run_moe(n_used, n_tokens, n_threads, 1, 1.0, ++n);
@@ -256,6 +356,15 @@ int main() {
                     n_fail += !run_moe(n_used, n_tokens, n_threads, 2, 0.4,  ++n, true, density);
                     n_fail += !run_moe(n_used, n_tokens, n_threads, 3, 0.33, ++n, true, density);
                 }
+            }
+        }
+    }
+    for (int n_tokens : { 1, 9, 27, 130, 700 }) {
+        for (int n_threads : { 1, 5, 16 }) {
+            for (int n_host : { 1, 5, 24 }) {
+                n_fail += !run_batch(n_tokens, n_threads, 1, 1.0,  n_host, ++n);
+                n_fail += !run_batch(n_tokens, n_threads, 2, 0.4,  n_host, ++n);
+                n_fail += !run_batch(n_tokens, n_threads, 3, 0.33, n_host, ++n);
             }
         }
     }

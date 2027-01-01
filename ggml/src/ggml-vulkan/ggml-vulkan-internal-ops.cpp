@@ -854,7 +854,85 @@ static void ggml_vk_stream_release(ggml_backend_vk_context * ctx, vk_context & s
     subctx->s->signal_semaphores.push_back({ ctx->stream->released, ++ctx->stream->i_release });
 }
 
+// Copies from pinned host memory on the second queue, while graphs run on the first one. The host waits for them before it submits the graph
+// that reads the tensors. One start at a time.
+struct vk_host_copies {
+    vk::Semaphore     done; // number of finished starts
+    uint64_t          n = 0;
+    vk::CommandPool   pool;
+    vk::CommandBuffer buf;
+};
+
+bool ggml_backend_vk_host_copies_start(ggml_backend_t backend, const ggml_internal_host_copy * copies, int n) {
+    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *) backend->context;
+    const vk_device & device = ctx->device;
+    if (device->single_queue || !device->transfer_queue || device->transfer_queue->handle == device->compute_queue->handle) {
+        return false;
+    }
+    if (n == 0) {
+        return true;
+    }
+    vk::Device dev = device->device;
+    struct item { vk_buffer src; vk_buffer dst; vk::BufferCopy region; };
+    std::vector<item> items;
+    for (int i = 0; i < n; ++i) {
+        item it;
+        size_t offset = 0;
+        ggml_vk_host_get(device, copies[i].src, it.src, offset);
+        const vk_subbuffer dst = ggml_vk_tensor_subbuffer(ctx, copies[i].dst, true);
+        if (it.src == nullptr || copies[i].offset + copies[i].size > ggml_nbytes(copies[i].dst) || copies[i].size % 4 != 0) {
+            return false;
+        }
+        it.dst    = dst.buffer;
+        it.region = vk::BufferCopy { offset, vk_tensor_offset(copies[i].dst) + copies[i].dst->view_offs + copies[i].offset, (vk::DeviceSize) copies[i].size };
+        items.push_back(it);
+    }
+    if (ctx->host_copies == nullptr) {
+        ctx->host_copies = new vk_host_copies;
+        vk::SemaphoreTypeCreateInfo type_info { vk::SemaphoreType::eTimeline, 0 };
+        vk::SemaphoreCreateInfo info {};
+        info.setPNext(&type_info);
+        ctx->host_copies->done = dev.createSemaphore(info);
+        ctx->host_copies->pool = dev.createCommandPool({ vk::CommandPoolCreateFlagBits::eResetCommandBuffer, device->transfer_queue->queue_family_index });
+        ctx->host_copies->buf  = dev.allocateCommandBuffers({ ctx->host_copies->pool, vk::CommandBufferLevel::ePrimary, 1 })[0];
+    }
+    vk_host_copies & hc = *ctx->host_copies;
+    ggml_backend_vk_host_copies_wait(backend); // the command buffer is free after it
+    hc.buf.begin(vk::CommandBufferBeginInfo { vk::CommandBufferUsageFlagBits::eOneTimeSubmit });
+    for (size_t i = 0; i < items.size(); ) {
+        std::vector<vk::BufferCopy> regions;
+        const item & first = items[i];
+        for (; i < items.size() && items[i].src == first.src && items[i].dst == first.dst; ++i) {
+            regions.push_back(items[i].region);
+        }
+        hc.buf.copyBuffer(first.src->buffer, first.dst->buffer, regions);
+    }
+    hc.buf.end();
+    const uint64_t value = ++hc.n;
+    vk::TimelineSemaphoreSubmitInfo tl_info { 0, nullptr, 1, &value };
+    vk::SubmitInfo info { 0, nullptr, nullptr, 1, &hc.buf, 1, &hc.done };
+    info.setPNext(&tl_info);
+    device->transfer_queue->handle->submit({ info }, {});
+    return true;
+}
+
+void ggml_backend_vk_host_copies_wait(ggml_backend_t backend) {
+    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *) backend->context;
+    if (ctx->host_copies == nullptr || ctx->host_copies->n == 0) {
+        return;
+    }
+    const vk::SemaphoreWaitInfo info { vk::SemaphoreWaitFlags{}, 1, &ctx->host_copies->done, &ctx->host_copies->n };
+    VK_CHECK(ctx->device->device.waitSemaphores(info, UINT64_MAX), "waitSemaphores", ctx->device);
+}
+
 void ggml_vk_stream_free(ggml_backend_vk_context * ctx) {
+    if (ctx->host_copies != nullptr) {
+        vk::Device dev = ctx->device->device;
+        dev.destroyCommandPool(ctx->host_copies->pool);
+        dev.destroySemaphore(ctx->host_copies->done);
+        delete ctx->host_copies;
+        ctx->host_copies = nullptr;
+    }
     if (ctx->stream == nullptr) {
         return;
     }

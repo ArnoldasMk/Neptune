@@ -1,4 +1,5 @@
 #pragma once
+#include "../ggml-host-copy.h"
 #include "ggml-vulkan-push-constants.h"
 #include "ggml-vulkan-codegen.h"
 
@@ -271,6 +272,8 @@ bool ggml_vk_internal_op_is_stream_release(const ggml_tensor * node);
 // submits the copies of all ggml_internal_stream_acquire of the graph to the second queue. true if there are any
 bool ggml_vk_stream_begin(ggml_backend_vk_context * ctx, const ggml_cgraph * cgraph);
 void ggml_vk_stream_free(ggml_backend_vk_context * ctx);
+bool ggml_backend_vk_host_copies_start(ggml_backend_t backend, const ggml_internal_host_copy * copies, int n);
+void ggml_backend_vk_host_copies_wait(ggml_backend_t backend);
 // true if the node takes the result of a ggml_internal_host_call
 bool ggml_vk_internal_op_reads_host_call(const ggml_tensor * node);
 // after the commands of a ggml_internal_host_call were submitted: have its function called when they are done
