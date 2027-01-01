@@ -1,0 +1,269 @@
+#version 450
+
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+
+// ggml_internal_gdp_pair: gdp_step.comp for a recurrent memory that can roll back (see TAG_RECURRENT_REPLAY in delta-net-base.cpp).
+// First the kept pending tokens of the last ubatch are applied to the state, then T new tokens run:
+//   T = 2: the state stays as it was before them, their inputs are stored as pending
+//   T = 1: the state after the token is stored
+//   T = 0: only the pending tokens, for an ubatch that gdp_scan.comp computes
+
+layout(constant_id = 0) const uint T = 2;
+
+#define D 128 // rows of the state
+#define V 64  // columns
+#define R 3   // updates per token
+
+layout(local_size_x = 2*V, local_size_y = 1, local_size_z = 1) in; // two subgroups of V
+
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict readonly buffer RF32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) restrict readonly buffer RV4  { vec4  v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4)  restrict readonly buffer RI32 { int   v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4)  buffer F32 { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer V4  { vec4  v[]; };
+
+layout(push_constant) uniform parameter {
+    uint64_t q;      // [D*H, T]
+    uint64_t k;      // [D*H*R, T]
+    uint64_t val;    // [V*H*R, T]
+    uint64_t beta;   // [H*R, T]
+    uint64_t decay;  // [H, T]
+    uint64_t gate;   // [V*H, T], after silu
+    uint64_t conv;   // [4, D*H + D*H*R + V*H*R]
+    uint64_t norm;   // [V*H]
+    uint64_t hist;   // [D*H + D*H*R + V*H*R, 3 + n_pend], the window, then the pending tokens, in place
+    uint64_t state;  // [D, D, H], in place
+    uint64_t pk;     // [D, H, n_pend*R], the keys of the pending tokens, in place
+    uint64_t pv;     // [D, H, n_pend*R], the values, in place
+    uint64_t pgb;    // [H, 2*n_pend*R], the decays, then the betas, in place
+    uint64_t n_rep;  // [1], updates to replay
+    uint64_t dst;    // [V*H, T]
+    uint     H;
+    uint     n_pend;
+    float    eps;    // of the last norm
+    float    scale;
+} p;
+
+#define N_BLK (2 + 2*R + R) // blocks of V channels: q, the keys, the values
+#define N_LD  6             // of one subgroup
+#define N_PRE (2*R)         // pending updates that are loaded in advance
+#define N_RED 16
+
+shared float mixed[2][N_BLK*V];
+shared vec4  norm2[2][2];
+shared float red[N_RED][2][V];
+
+float s[V]; // the rows of this subgroup
+
+void update(const uint i, const uint c, const uint u, const float key, const float val, const float beta) {
+    float kv = 0.0;
+    [[unroll]] for (uint r = 0; r < V; ++r) {
+        kv += s[r]*subgroupBroadcast(key, r);
+    }
+    red[i][u][c] = kv;
+    barrier();
+    const float delta = (val - red[i][0][c] - red[i][1][c])*beta;
+    [[unroll]] for (uint r = 0; r < V; ++r) {
+        s[r] += subgroupBroadcast(key, r)*delta;
+    }
+}
+
+void decay_state(const float g) {
+    [[unroll]] for (uint r = 0; r < V; ++r) {
+        s[r] *= g;
+    }
+}
+
+void main() {
+    const uint c   = gl_SubgroupInvocationID;
+    const uint u   = gl_SubgroupID;
+    const uint h   = gl_WorkGroupID.x;
+    const uint H   = p.H;
+    const uint CHT = H*(D + R*D + R*V);
+
+    const uint n_upd = uint(RI32(p.n_rep).v[0]);
+    const uint n_tok = n_upd/R;
+
+    F32 hist  = F32(p.hist);
+    V4  state = V4(p.state);
+    F32 pk    = F32(p.pk);
+    F32 pv    = F32(p.pv);
+    F32 pgb   = F32(p.pgb);
+
+    // all loads first, without branches between them: they are bound by the latency of the memory
+    uint  ch[N_LD];
+    float x0[N_LD];
+    float x1[N_LD];
+    float w0[N_LD];
+    float w1[N_LD];
+    float w2[N_LD];
+    vec4  w [N_LD];
+    [[unroll]] for (uint j = 0; j < N_LD; ++j) {
+        const uint b  = min(u*N_LD + j, N_BLK - 1);
+        const bool iq = b < 2;
+        const bool ik = b < 2 + 2*R;
+        const uint o  = iq ? h*D + b*V : ik ? (((b - 2)/2)*H + h)*D + ((b - 2) % 2)*V : ((b - 2 - 2*R)*H + h)*V;
+        const uint64_t addr = iq ? p.q : ik ? p.k : p.val;
+        ch[j] = (iq ? 0 : ik ? H*D : H*D*(1 + R)) + o + c;
+        if (T > 0) {
+            x0[j] = RF32(addr).v[o + c];
+            w [j] = RV4(p.conv).v[ch[j]];
+        }
+        if (T > 1) {
+            x1[j] = RF32(addr).v[H*(iq ? D : ik ? D*R : V*R) + o + c];
+        }
+        w0[j] = hist.v[(n_tok + 0)*CHT + ch[j]];
+        w1[j] = hist.v[(n_tok + 1)*CHT + ch[j]];
+        w2[j] = hist.v[(n_tok + 2)*CHT + ch[j]];
+    }
+    const uint col = (h*D + c)*(D/4) + u*(D/8);
+    vec4 s4[D/8];
+    [[unroll]] for (uint r = 0; r < D/8; ++r) {
+        s4[r] = state.v[col + r];
+    }
+    float r_k[N_PRE];
+    float r_v[N_PRE];
+    float r_b[N_PRE];
+    float r_g[N_PRE];
+    [[unroll]] for (uint i = 0; i < N_PRE; ++i) {
+        r_k[i] = pk.v[(i*H + h)*D + u*V + c];
+        r_v[i] = pv.v[(i*H + h)*D + c];
+        r_g[i] = pgb.v[i*H + h];
+        r_b[i] = pgb.v[(p.n_pend*R + i)*H + h];
+    }
+    const uint idx = h*V + c;
+    float gate [2];
+    float decay[2];
+    float beta [2*R];
+    float norm;
+    if (T > 0) {
+        norm = RF32(p.norm).v[idx];
+    }
+    [[unroll]] for (uint t = 0; t < 2; ++t) {
+        if (t < T) {
+            gate [t] = RF32(p.gate).v[t*V*H + idx];
+            decay[t] = RF32(p.decay).v[t*H + h];
+            [[unroll]] for (uint i = 0; i < R; ++i) {
+                beta[t*R + i] = RF32(p.beta).v[(t*R + i)*H + h];
+            }
+        }
+    }
+
+    [[unroll]] for (uint j = 0; j < N_LD; ++j) {
+        const uint b = u*N_LD + j;
+        if (b < N_BLK) {
+            if (T > 0) {
+                const float m = dot(vec4(w0[j], w1[j], w2[j], x0[j]), w[j]);
+                mixed[0][b*V + c] = m / (1.0 + exp(-m));
+            }
+            if (T > 1) {
+                const float m = dot(vec4(w1[j], w2[j], x0[j], x1[j]), w[j]);
+                mixed[1][b*V + c] = m / (1.0 + exp(-m));
+            }
+            hist.v[0*CHT + ch[j]] = T == 1 ? w1[j] : w0[j];
+            hist.v[1*CHT + ch[j]] = T == 1 ? w2[j] : w1[j];
+            hist.v[2*CHT + ch[j]] = T == 1 ? x0[j] : w2[j];
+            if (T > 1) {
+                hist.v[3*CHT + ch[j]] = x0[j];
+                hist.v[4*CHT + ch[j]] = x1[j];
+            }
+        }
+    }
+
+    [[unroll]] for (uint r = 0; r < D/8; ++r) {
+        s[4*r + 0] = s4[r].x;
+        s[4*r + 1] = s4[r].y;
+        s[4*r + 2] = s4[r].z;
+        s[4*r + 3] = s4[r].w;
+    }
+
+    // the pending tokens
+    [[unroll]] for (uint i = 0; i < N_PRE; ++i) {
+        if (i < n_upd) {
+            if (i % R == 0) {
+                decay_state(exp(r_g[i]));
+            }
+            update(i, c, u, r_k[i], r_v[i], r_b[i]);
+        }
+    }
+    for (uint i = N_PRE; i < n_upd; ++i) {
+        // two slots in turns, the barriers keep the steps apart
+        barrier();
+        decay_state(exp(pgb.v[i*H + h]));
+        update(N_PRE + i % 2, c, u, pk.v[(i*H + h)*D + u*V + c], pv.v[(i*H + h)*D + c], pgb.v[(p.n_pend*R + i)*H + h]);
+    }
+    if (T != 1 && n_upd > 0) {
+        [[unroll]] for (uint r = 0; r < D/8; ++r) {
+            state.v[col + r] = vec4(s[4*r + 0], s[4*r + 1], s[4*r + 2], s[4*r + 3]);
+        }
+    }
+    if (T == 0) {
+        return;
+    }
+    memoryBarrierBuffer();
+    barrier();
+
+    // q, then the R keys of each token: the rows of this subgroup, normalized
+    vec4 k_n[2];
+    [[unroll]] for (uint t = 0; t < 2; ++t) {
+        if (t < T) {
+            k_n[t] = vec4(mixed[t][u*V + c], mixed[t][D + u*V + c], mixed[t][2*D + u*V + c], mixed[t][3*D + u*V + c]);
+            const vec4 ss = subgroupAdd(k_n[t]*k_n[t]);
+            if (subgroupElect()) {
+                norm2[t][u] = ss;
+            }
+        }
+    }
+    barrier();
+    [[unroll]] for (uint t = 0; t < 2; ++t) {
+        if (t < T) {
+            k_n[t] *= inversesqrt(norm2[t][0] + norm2[t][1] + 1e-6);
+        }
+    }
+
+    [[unroll]] for (uint t = 0; t < 2; ++t) {
+        if (t < T) {
+            decay_state(exp(decay[t]));
+            [[unroll]] for (uint i = 0; i < R; ++i) {
+                update(8 + t*(R + 1) + i, c, u, k_n[t][1 + i], mixed[t][(2 + 2*R + i)*V + c], beta[t*R + i]);
+            }
+            float o = 0.0;
+            [[unroll]] for (uint r = 0; r < V; ++r) {
+                o += s[r]*subgroupBroadcast(k_n[t][0], r);
+            }
+            red[8 + t*(R + 1) + R][u][c] = o;
+        }
+    }
+    if (T == 1) {
+        [[unroll]] for (uint r = 0; r < D/8; ++r) {
+            state.v[col + r] = vec4(s[4*r + 0], s[4*r + 1], s[4*r + 2], s[4*r + 3]);
+        }
+    } else {
+        [[unroll]] for (uint i = 0; i < 2*R; ++i) {
+            pk.v[(i*H + h)*D + u*V + c] = k_n[i/R][1 + i % R];
+            if (u == 0) {
+                pv.v[(i*H + h)*D + c] = mixed[i/R][(2 + 2*R + i % R)*V + c];
+            }
+        }
+        if (u == 0 && c < 2*R) {
+            pgb.v[c*H + h]                = c % R == 0 ? decay[c/R] : 0.0;
+            pgb.v[(p.n_pend*R + c)*H + h] = beta[c];
+        }
+    }
+    barrier();
+
+    if (u == 0) {
+        [[unroll]] for (uint t = 0; t < 2; ++t) {
+            if (t < T) {
+                const uint  i = 8 + t*(R + 1) + R;
+                const float y = (red[i][0][c] + red[i][1][c])*p.scale*gate[t];
+                F32(p.dst).v[t*V*H + idx] = y*inversesqrt(subgroupAdd(y*y)/float(V) + p.eps)*norm;
+            }
+        }
+    }
+}

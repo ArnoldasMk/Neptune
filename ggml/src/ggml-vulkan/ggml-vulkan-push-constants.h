@@ -1477,11 +1477,23 @@ struct vk_op_gdp_step_push_constants {
     float    scale;
 };
 
+// see gdp_pair.comp
+struct vk_op_gdp_pair_push_constants {
+    uint64_t src[14]; // q, k, v, beta, decay, gate, conv, norm, hist, state, pk, pv, pgb, n_rep
+    uint64_t dst;
+    uint32_t H;
+    uint32_t n_pend;
+    float    eps;
+    float    scale;
+};
+
 struct vk_op_gdp_prep_push_constants {
     uint64_t src[5]; // q, k, v, conv, conv_s
     uint64_t dst;
     uint32_t H;
     uint32_t T;
+    uint32_t s_ch;   // distance of two channels and of two tokens in conv_s
+    uint32_t s_t;
 };
 
 struct vk_op_gdp_scan_push_constants {
@@ -1490,6 +1502,8 @@ struct vk_op_gdp_scan_push_constants {
     uint32_t H;
     uint32_t T;
     float    scale;
+    uint32_t s_ch;   // as in gdp_prep
+    uint32_t s_t;
 };
 
 struct vk_op_cell_mask_push_constants {

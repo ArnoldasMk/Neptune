@@ -5004,6 +5004,9 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
             ggml_vk_create_pipeline(device, device->pipeline_hc_read, "hc_read", hc_read_len, hc_read_data, "main", 1, sizeof(vk_op_hc_read_push_constants), {1, 1, 1}, {12}, 1, true, true); // 12*256 = 3072 columns
             if (device->subgroup_size == 64 && device->subgroup_ballot) {
                 ggml_vk_create_pipeline(device, device->pipeline_gdp_step, "gdp_step", gdp_step_len, gdp_step_data, "main", 1, sizeof(vk_op_gdp_step_push_constants), {1, 1, 1}, {}, 1, true, true, 64);
+                for (uint32_t t = 0; t < 3; ++t) {
+                    ggml_vk_create_pipeline(device, device->pipeline_gdp_pair[t], ("gdp_pair_" + std::to_string(t)).c_str(), gdp_pair_len, gdp_pair_data, "main", 1, sizeof(vk_op_gdp_pair_push_constants), {1, 1, 1}, {t}, 1, true, true, 64);
+                }
                 ggml_vk_create_pipeline(device, device->pipeline_gdp_prep, "gdp_prep", gdp_prep_len, gdp_prep_data, "main", 1, sizeof(vk_op_gdp_prep_push_constants), {1, 1, 1}, {}, 1, true, true, 64);
                 ggml_vk_create_pipeline(device, device->pipeline_gdp_scan, "gdp_scan", gdp_scan_len, gdp_scan_data, "main", 1, sizeof(vk_op_gdp_scan_push_constants), {1, 1, 1}, {}, 1, true, true, 64);
             }

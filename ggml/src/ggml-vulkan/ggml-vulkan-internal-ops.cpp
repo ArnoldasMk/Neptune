@@ -650,6 +650,57 @@ static void ggml_vk_hc_write(ggml_backend_vk_context * ctx, vk_context & subctx,
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_hc_write, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { std::min(n_wg, 65535u), CEIL_DIV(n_wg, 65535u), 1 });
 }
 
+// ggml_internal_gdp_pair: src hist, state, pk, pv, pgb, n_rep, and for 1 or 2 new tokens q, k, v, beta, decay, gate, conv, norm
+// without new tokens the result has no data
+static uint32_t ggml_vk_gdp_pair_tokens(const ggml_tensor * op) {
+    return op->src[6] == nullptr ? 0 : (uint32_t) op->ne[1];
+}
+
+static bool ggml_vk_gdp_pair_supported(const vk_device & device, const ggml_tensor * op) {
+    const int64_t T = ggml_vk_gdp_pair_tokens(op);
+    if (T > 2 || device->pipeline_gdp_pair[0] == nullptr || op->src[5] == nullptr || (T > 0 && op->src[13] == nullptr)) {
+        return false;
+    }
+    const int64_t H      = ggml_nelements(op->src[1])/(128*128);
+    const int64_t ch     = H*(128*4 + 64*3);
+    const int64_t n_pend = H > 0 ? ggml_nelements(op->src[4])/(2*3*H) : 0;
+    if (n_pend < 2 || !ggml_vk_f32_contiguous(op->src[0], ch*(3 + n_pend)) || !ggml_vk_f32_contiguous(op->src[1], 128*128*H) ||
+            !ggml_vk_f32_contiguous(op->src[2], 128*H*3*n_pend) || !ggml_vk_f32_contiguous(op->src[3], 128*H*3*n_pend) || !ggml_vk_f32_contiguous(op->src[4], 2*3*H*n_pend) ||
+            op->src[5]->type != GGML_TYPE_I32 || ggml_nelements(op->src[5]) != 1) {
+        return false;
+    }
+    return T == 0 || (ggml_vk_f32_contiguous(op, 64*H*T) &&
+        ggml_vk_f32_contiguous(op->src[6], 128*H*T) && ggml_vk_f32_contiguous(op->src[7], 3*128*H*T) && ggml_vk_f32_contiguous(op->src[8], 3*64*H*T) &&
+        ggml_vk_f32_contiguous(op->src[9], 3*H*T) && ggml_vk_f32_contiguous(op->src[10], H*T) && ggml_vk_f32_contiguous(op->src[11], 64*H*T) &&
+        ggml_vk_f32_contiguous(op->src[12], 4*ch) && ggml_vk_f32_contiguous(op->src[13], 64*H));
+}
+
+static void ggml_vk_gdp_pair(ggml_backend_vk_context * ctx, vk_context & subctx, ggml_tensor * dst) {
+    const uint32_t T = ggml_vk_gdp_pair_tokens(dst);
+    vk_op_gdp_pair_push_constants pc = {};
+    for (int i = 0; i < 6; ++i) {
+        pc.src[8 + i] = ggml_vk_tensor_bda(ctx, dst->src[i]);
+    }
+    for (int i = 0; i < 8 && T > 0; ++i) {
+        pc.src[i] = ggml_vk_tensor_bda(ctx, dst->src[6 + i]);
+    }
+    pc.dst    = ggml_vk_tensor_bda(ctx, dst);
+    pc.H      = (uint32_t) (ggml_nelements(dst->src[1])/(128*128));
+    pc.n_pend = (uint32_t) (ggml_nelements(dst->src[4])/(2*3*pc.H));
+    pc.eps    = ggml_vk_internal_op_param_f32(dst, 0);
+    pc.scale  = 1.0f/sqrtf(128.0f); // as in ggml_gated_delta_net
+    vk_pipeline & pipeline = ctx->device->pipeline_gdp_pair[T];
+    ggml_pipeline_request_descriptor_sets(ctx, pipeline, 1);
+    ggml_vk_dispatch_pipeline(ctx, subctx, pipeline, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H, 1, 1 });
+}
+
+// distance of two channels and of two tokens in the last 3 tokens of the channels: [3*ch], or [ch, 3] in a memory that can roll back
+static void ggml_vk_gdp_conv_layout(const ggml_tensor * conv_s, uint32_t & s_ch, uint32_t & s_t) {
+    const bool by_channel = conv_s->ne[1] == 1;
+    s_ch = by_channel ? 3 : 1;
+    s_t  = by_channel ? 1 : (uint32_t) conv_s->ne[0];
+}
+
 // ggml_internal_gdp_prep: src q [128*H, T], k [3*128*H, T], v [3*64*H, T], conv [4, ch], conv_s [3, ch], result [704, T, H]
 static bool ggml_vk_gdp_prep_supported(const vk_device & device, const ggml_tensor * op) {
     if (device->pipeline_gdp_prep == nullptr || op->src[4] == nullptr || op->ne[0] != 704) {
@@ -670,6 +721,7 @@ static void ggml_vk_gdp_prep(ggml_backend_vk_context * ctx, vk_context & subctx,
     pc.dst = ggml_vk_tensor_bda(ctx, dst);
     pc.T   = (uint32_t) dst->ne[1];
     pc.H   = (uint32_t) dst->ne[2];
+    ggml_vk_gdp_conv_layout(dst->src[4], pc.s_ch, pc.s_t);
     ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_gdp_prep, 1);
     // blocks of 128 channels, and of 8 tokens
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_gdp_prep, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H*704/128, CEIL_DIV(pc.T, 8u), 1 });
@@ -697,6 +749,7 @@ static void ggml_vk_gdp_scan(ggml_backend_vk_context * ctx, vk_context & subctx,
     pc.T     = (uint32_t) dst->src[0]->ne[1];
     pc.H     = (uint32_t) dst->src[0]->ne[2];
     pc.scale = 1.0f/sqrtf(128.0f); // as in ggml_gated_delta_net
+    ggml_vk_gdp_conv_layout(dst->src[7], pc.s_ch, pc.s_t);
     ggml_pipeline_request_descriptor_sets(ctx, ctx->device->pipeline_gdp_scan, 1);
     ggml_vk_dispatch_pipeline(ctx, subctx, ctx->device->pipeline_gdp_scan, { ggml_vk_tensor_subbuffer(ctx, dst, true) }, pc, { pc.H, 16, 1 });
 }
@@ -982,6 +1035,9 @@ std::vector<const ggml_tensor *> ggml_vk_internal_op_writes(const ggml_tensor * 
     if (ggml_vk_internal_op_is(node, "ggml_internal_gdp_step")) {
         return { node->src[7], node->src[8] }; // the states
     }
+    if (ggml_vk_internal_op_is(node, "ggml_internal_gdp_pair")) {
+        return { node->src[0], node->src[1], node->src[2], node->src[3], node->src[4] }; // the states and the pending tokens
+    }
     if (ggml_vk_internal_op_is(node, "ggml_internal_gdp_scan")) {
         return { node->src[3], node->src[7] }; // the states
     }
@@ -1002,6 +1058,7 @@ static const ggml_vk_internal_op ggml_vk_internal_ops[] = {
     { "ggml_internal_cache_book",   ggml_vk_cache_book_supported,   ggml_vk_cache_book   },
     { "ggml_internal_cache_fill",   ggml_vk_cache_fill_supported,   ggml_vk_cache_fill   },
     { "ggml_internal_gdp_step",     ggml_vk_gdp_step_supported,     ggml_vk_gdp_step     },
+    { "ggml_internal_gdp_pair",     ggml_vk_gdp_pair_supported,     ggml_vk_gdp_pair     },
     { "ggml_internal_gdp_prep",     ggml_vk_gdp_prep_supported,     ggml_vk_gdp_prep     },
     { "ggml_internal_gdp_scan",     ggml_vk_gdp_scan_supported,     ggml_vk_gdp_scan     },
     { "ggml_internal_cell_mask",    ggml_vk_cell_mask_supported,    ggml_vk_cell_mask    },

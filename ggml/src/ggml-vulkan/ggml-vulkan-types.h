@@ -1213,6 +1213,7 @@ struct vk_device_struct {
     vk_pipeline pipeline_cache_fill_v4;
     vk_pipeline pipeline_cache_fill_u32;
     vk_pipeline pipeline_gdp_step;
+    vk_pipeline pipeline_gdp_pair[3]; // by the number of new tokens
     vk_pipeline pipeline_gdp_prep;
     vk_pipeline pipeline_gdp_scan;
     vk_pipeline pipeline_cell_mask;

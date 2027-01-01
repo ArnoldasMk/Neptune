@@ -27,10 +27,12 @@ layout(push_constant) uniform parameter {
     uint64_t k;      // [D*H*R, T]
     uint64_t val;    // [V*H*R, T]
     uint64_t conv;   // [4, D*H + D*H*R + V*H*R]
-    uint64_t conv_s; // [3, D*H + D*H*R + V*H*R]
+    uint64_t conv_s; // 3 tokens of D*H + D*H*R + V*H*R channels, see s_ch and s_t
     uint64_t dst;    // [CH, T, H]
     uint     H;
     uint     T;
+    uint     s_ch;
+    uint     s_t;
 } p;
 
 void main() {
@@ -54,7 +56,7 @@ void main() {
         w[i] = RV4(p.conv).v[global + ch];
         [[unroll]] for (uint j = 0; j < NT + 3; ++j) {
             const int t = int(t0 + j) - 3;
-            x[i][j] = t < 0 ? RF32(p.conv_s).v[(global + ch)*3 + uint(t + 3)] : t < int(p.T) ? RF32(addr).v[uint(t)*stride + ch] : 0.0;
+            x[i][j] = t < 0 ? RF32(p.conv_s).v[(global + ch)*p.s_ch + uint(t + 3)*p.s_t] : t < int(p.T) ? RF32(addr).v[uint(t)*stride + ch] : 0.0;
         }
         const uint width = iq || ik ? D : V;
         const uint row   = ch / width; // step*H + head

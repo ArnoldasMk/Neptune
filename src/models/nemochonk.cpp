@@ -702,8 +702,39 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp, 
     GGML_ASSERT(ubatch.equal_seqs() && t*s == n_tokens);
 
     // one sequence with the only cell: the states are updated in place
-    const bool in_place = s == 1 && cparams.n_rs_seq == 0 && inp->mctx->get_size() == 1 && inp->mctx->get_n_rs() == 1 && inp->mctx->get_rs_z() < 0 &&
+    bool in_place = s == 1 && inp->mctx->get_size() == 1 && inp->mctx->get_n_rs() == 1 && inp->mctx->get_rs_z() < 0 &&
             d == 128 && v == 64 && r == 3 && hparams.ssm_decay_min == 0.0f;
+
+    // a memory that can roll back: the kept tokens of the last ubatch are applied first (see TAG_RECURRENT_REPLAY)
+    // LLAMA_NEMOCHONK_PAIR=0 keeps the separate nodes
+    static const char * env_pair = getenv("LLAMA_NEMOCHONK_PAIR");
+    const bool pair = in_place && cparams.rs_replay && (t <= 2 || t > (int64_t) cparams.n_rs_seq + 1) && (env_pair == nullptr || atoi(env_pair) != 0);
+    ggml_tensor * pend[6] = {};
+    if (pair) {
+        auto * hist = inp->mctx->get_r_l(il);
+        pend[0] = ggml_reshape_2d(ctx0, hist, channels, ggml_nelements(hist)/channels);
+        pend[1] = ggml_view_1d(ctx0, inp->mctx->get_s_l(il), hparams.n_embd_s(), 0);
+        pend[2] = inp->mctx->get_spk_l(il);
+        pend[3] = inp->mctx->get_spv_l(il);
+        pend[4] = inp->mctx->get_spgb_l(il);
+        pend[5] = inp->rep_n;
+    }
+    if (pair && t <= 2) {
+        auto * g = ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, build_lora_mm(l.ssm_alpha, x), l.ssm_dt_b)), l.ssm_a);
+        ggml_tensor * args[] = {
+            pend[0], pend[1], pend[2], pend[3], pend[4], pend[5],
+            build_lora_mm(l.wq, x), build_lora_mm(l.wk, x), build_lora_mm(l.wv, x), ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, x)), g,
+            ggml_silu(ctx0, build_lora_mm(l.wg, x)), l.ssm_conv1d, l.ssm_norm,
+        };
+        if (ggml_tensor * out = build_fused("ggml_internal_gdp_pair", v*h, t, args, 14, l.ssm_norm)) {
+            cb(out, "gdp_pair", il);
+            // no node reads these inputs
+            ggml_build_forward_expand(gf, inp->s_copy);
+            ggml_build_forward_expand(gf, inp->rep_cols);
+            return build_lora_mm(l.wo, out);
+        }
+    }
+    in_place = in_place && (cparams.n_rs_seq == 0 || (pair && t > 2));
     if (in_place && t == 1) {
         auto * g = ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, build_lora_mm(l.ssm_alpha, x), l.ssm_dt_b)), l.ssm_a);
         ggml_tensor * args[] = {
@@ -725,10 +756,17 @@ ggml_tensor * llama_model_nemochonk::graph::build_gdp(llm_graph_input_rs * inp, 
     // LLAMA_NEMOCHONK_SCAN=0 keeps the separate nodes for several tokens
     static const char * env_scan = getenv("LLAMA_NEMOCHONK_SCAN");
     if (in_place && t > 1 && (env_scan == nullptr || atoi(env_scan) != 0)) {
-        auto * conv_s = ggml_view_1d(ctx0, inp->mctx->get_r_l(il), hparams.n_embd_r(), 0);
+        auto * conv_s = pair ? ggml_view_2d(ctx0, pend[0], channels, 3, pend[0]->nb[1], 0) : ggml_view_1d(ctx0, inp->mctx->get_r_l(il), hparams.n_embd_r(), 0);
         auto * state  = ggml_view_1d(ctx0, inp->mctx->get_s_l(il), hparams.n_embd_s(), 0);
         ggml_tensor * args_prep[] = { wq, wk, wv, l.ssm_conv1d, conv_s };
-        if (ggml_tensor * mixed = build_fused("ggml_internal_gdp_prep", d + r*(d + v), t, args_prep, 5, l.ssm_norm, h)) {
+        ggml_tensor * kept = pair ? build_fused("ggml_internal_gdp_pair", 1, 1, pend, 6, l.ssm_norm) : nullptr;
+        ggml_tensor * mixed = pair && kept == nullptr ? nullptr : build_fused("ggml_internal_gdp_prep", d + r*(d + v), t, args_prep, 5, l.ssm_norm, h);
+        if (mixed != nullptr) {
+            if (kept != nullptr) {
+                cb(kept, "gdp_kept", il);
+                ggml_build_forward_expand(gf, kept);
+                ggml_build_forward_expand(gf, inp->rep_cols);
+            }
             auto * g = ggml_mul(ctx0, ggml_softplus(ctx0, ggml_add(ctx0, build_lora_mm(l.ssm_alpha, x), l.ssm_dt_b)), l.ssm_a);
             ggml_tensor * args[] = { mixed, ggml_sigmoid(ctx0, build_lora_mm(l.ssm_beta, x)), g, state, wq, wk, wv, conv_s };
             ggml_tensor * out = build_fused("ggml_internal_gdp_scan", v*h, t, args, 8, l.ssm_norm);

@@ -38,6 +38,8 @@ layout(push_constant) uniform parameter {
     uint     H;
     uint     T;
     float    scale;
+    uint     s_ch;
+    uint     s_t;
 } p;
 
 // invocation of the head
@@ -108,10 +110,10 @@ void update_conv_state(const uint64_t addr, const uint ch, const uint stride, co
     float x[3];
     [[unroll]] for (uint j = 0; j < 3; ++j) {
         const int t = int(p.T + j) - 3;
-        x[j] = t < 0 ? F32(p.conv_s).v[(global + ch)*3 + uint(t + 3)] : RF32(addr).v[uint(t)*stride + ch];
+        x[j] = t < 0 ? F32(p.conv_s).v[(global + ch)*p.s_ch + uint(t + 3)*p.s_t] : RF32(addr).v[uint(t)*stride + ch];
     }
     [[unroll]] for (uint j = 0; j < 3; ++j) {
-        F32(p.conv_s).v[(global + ch)*3 + j] = x[j];
+        F32(p.conv_s).v[(global + ch)*p.s_ch + j*p.s_t] = x[j];
     }
 }
 
