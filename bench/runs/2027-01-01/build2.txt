@@ -1,0 +1,9 @@
+today: total 214.7 s | read 16983 tokens 65.0 s | wrote 4632 in 149.7 s = 30.94 tok/s | drafts 389/437 | context 21596 | pauses 0 s | other cores 1.6
+build1: total 203.6 s | read 16983 tokens 64.2 s | wrote 4632 in 139.4 s = 33.23 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 1.5
+build2: total 188.9 s | read 16983 tokens 46.5 s | wrote 4632 in 142.4 s = 32.53 tok/s | drafts 302/373 | context 21596 | pauses 0 s | other cores 1.6
+today: total 216.0 s | read 16983 tokens 64.7 s | wrote 4632 in 151.2 s = 30.63 tok/s | drafts 389/437 | context 21596 | pauses 0 s | other cores 2.0
+build1: total 202.9 s | read 16983 tokens 64.1 s | wrote 4632 in 138.7 s = 33.39 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 3.6
+build2: total 192.0 s | read 16983 tokens 46.7 s | wrote 4632 in 145.3 s = 31.88 tok/s | drafts 302/373 | context 21596 | pauses 0 s | other cores 10.3
+today: total 216.0 s | read 16983 tokens 65.1 s | wrote 4632 in 150.9 s = 30.70 tok/s | drafts 389/437 | context 21596 | pauses 0 s | other cores 7.2
+build1: total 201.3 s | read 16983 tokens 64.1 s | wrote 4632 in 137.2 s = 33.77 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 2.1
+build2: total 190.5 s | read 16983 tokens 46.4 s | wrote 4632 in 144.1 s = 32.15 tok/s | drafts 302/373 | context 21596 | pauses 0 s | other cores 1.9

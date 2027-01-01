@@ -1,0 +1,21 @@
+today: total 217.3 s | read 16983 tokens 64.8 s | wrote 4632 in 152.5 s = 30.37 tok/s | drafts 389/437 | context 21596 | pauses 0 s | other cores 3.1
+today, new settings: total 209.4 s | read 16983 tokens 64.0 s | wrote 4632 in 145.4 s = 31.85 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 2.9
+new: total 200.2 s | read 16983 tokens 63.7 s | wrote 4632 in 136.5 s = 33.94 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 1.9
+today: total 215.1 s | read 16983 tokens 64.8 s | wrote 4632 in 150.3 s = 30.81 tok/s | drafts 389/437 | context 21596 | pauses 0 s | other cores 2.1
+today, new settings: total 208.5 s | read 16983 tokens 64.0 s | wrote 4632 in 144.5 s = 32.05 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 2.1
+new: total 200.4 s | read 16983 tokens 63.8 s | wrote 4632 in 136.5 s = 33.93 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 2.4
+today: total 217.6 s | read 16983 tokens 64.8 s | wrote 4632 in 152.8 s = 30.32 tok/s | drafts 389/437 | context 21596 | pauses 0 s | other cores 2.5
+today, new settings: total 210.1 s | read 16983 tokens 64.2 s | wrote 4632 in 145.9 s = 31.75 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 2.3
+new: total 201.7 s | read 16983 tokens 63.9 s | wrote 4632 in 137.8 s = 33.61 tok/s | drafts 723/809 | context 21596 | pauses 0 s | other cores 2.1
+120K today:   120000 gen       31.75 tok/s  min 25.57 max 31.84 n=3  new 4 kept 120000  sclk 1264 mclk 720 busy 87% 149 W  max 76 C  other 4.9  sha 33e5 3dde 81ea
+  120000 prompt   455.69 tok/s  min 411.76 max 457.05 n=3  new 6144 kept 120000  sclk 1217 mclk 688 busy 95% 155 W  max 80 C  other 4.3  sha 4556 4209 708d
+120K new:   120000 gen       34.14 tok/s  min 26.84 max 34.41 n=3  new 4 kept 120000  sclk 1222 mclk 705 busy 86% 148 W  max 75 C  other 4.0  sha d23e 3dde f716
+  120000 prompt   456.68 tok/s  min 413.82 max 459.63 n=3  new 6144 kept 120000  sclk 1212 mclk 687 busy 95% 156 W  max 80 C  other 4.7  sha 4556 4209 708d
+120K today:   120000 gen       31.74 tok/s  min 25.68 max 32.22 n=3  new 4 kept 120000  sclk 1267 mclk 727 busy 88% 149 W  max 76 C  other 3.3  sha 33e5 3dde 81ea
+  120000 prompt   455.10 tok/s  min 423.04 max 456.22 n=3  new 6144 kept 120000  sclk 1232 mclk 670 busy 96% 157 W  max 80 C  other 2.6  sha 4556 4209 708d
+120K new:   120000 gen       34.21 tok/s  min 28.23 max 34.70 n=3  new 4 kept 120000  sclk 1207 mclk 728 busy 87% 149 W  max 75 C  other 3.3  sha d23e 3dde f716
+  120000 prompt   452.20 tok/s  min 416.13 max 457.06 n=3  new 6144 kept 120000  sclk 1223 mclk 663 busy 95% 156 W  max 81 C  other 3.1  sha 4556 4209 708d
+  facts 12/12, reverse 12/12
+final against f16: KL 0.00105 +/- 0.00022, largest 0.0094, same best token 62/64
+scan against f16: KL 0.00103 +/- 0.00019, largest 0.0076, same best token 62/64
+p7 against f16: KL 0.00094 +/- 0.00016, largest 0.0053, same best token 62/64

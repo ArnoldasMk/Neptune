@@ -138,3 +138,47 @@ One small task (three bugs, then a new method with a test), 3 rounds with thinki
 | pi without extensions and skills (`pi-nano`) | 1,300 tokens | 8 to 9 | 63 to 73 s |
 | dsh, headless profile without other plugins | 6,100 tokens | 16 to 21 | 101 to 150 s |
 | pi with all extensions of the user | 12,000 tokens | 25 to 39 | 232 to 282 s |
+
+# Fourth run: agent sessions (1 January 2027)
+
+Branches `phase7-sparse-down` (build 1) and `phase7-short-prompts` (build 2, on top of build 1). The ideas come from public pull requests, the code is our own:
+Pyroclast 180 and RustingStrata 702 (its licence is not MIT, no code of it was used).
+
+`bench/replay.py` repeats a recorded session of a coding agent: 20 requests, 16,983 tokens read, 4632 written, context up to 21,596. Mean of 3 rounds in turns, and of 2 without n-gram drafts:
+
+| | Total | Read | Written | Total without drafts |
+|---|---|---|---|---|
+| Before (`wt/bin-serve`, 3a389d474) | 215.6 s | 64.9 s | 30.8 tok/s | 175.4 s |
+| Before, with the settings of build 1 | 209.3 s | 64.1 s | 31.9 tok/s | |
+| Build 1 | 202.6 s | 64.1 s | 33.5 tok/s | 167.2 s |
+| Build 1 and 2 | 190.5 s | 46.5 s | 32.2 tok/s | 149.4 s |
+
+The drafts depend on the text, and the text on rounding: build 1 had 723 accepted drafts, both builds together 302. Without drafts both write 33.0 tok/s.
+
+| At 120K, 2 rounds in turns | Before | Build 1 |
+|---|---|---|
+| Generation, expert cache warm | 31.7 tok/s | 34.2 tok/s |
+| Prompt, 6144 new tokens | 455 tok/s | 454 tok/s |
+
+| Quality | Facts | KL divergence from f16 |
+|---|---|---|
+| Before | 24/24 | 0.00103 +/- 0.00019 |
+| Build 1, settings of `serve.sh` | 24/24 | 0.00094 +/- 0.00016 |
+| Build 2, micro-batch 1536, so that all 120,000 tokens take the new path | 24/24 | 0.00105 +/- 0.00021 |
+
+## Kept
+
+| Change | Effect | Switch |
+|---|---|---|
+| The CPU stores the down experts by column and does not read the columns of zeros | CPU part 636 -> 417 us for 10 experts with 13% of the activations not zero, results identical bit by bit, no extra RAM | `LLAMA_MOE_CACHE_DOWN_COLUMNS=0` |
+| CPU share 0.99 instead of 0.97, 16 threads instead of 12 | about 1% alone, fewer copies to the card | `--moe-cache-cpu-share`, `-t` |
+| Prompts of 9 to 1800 tokens: route first, the CPU computes the experts of few tokens, the others are copied, the card runs the mixer meanwhile | 253 tokens 3.4 -> 1.0 s, 541 tokens 3.8 -> 1.6 s, 1482 tokens 4.1 -> 3.0 s | `LLAMA_MOE_CACHE_ROUTE` |
+| `LLAMA_CHECKPOINT_EVERY=6144` | checkpoints are made at the end of a batch, so 9216 gave one every 12288 tokens. An edit in the middle of 24,000 tokens: 47 -> 35 s | |
+
+Above 1800 tokens the work buffer has no room for the copied experts, and all experts are streamed as before.
+
+## Looked at
+
+- The first batch of each size from 2 to 8 tokens takes about 0.5 s after a start of the server: the driver compiles shaders. It happens once.
+- `bench/cpu_moe` measured with activations of zero until now, because the table for half floats was not initialised. The old kernel reads everything in any case, so its numbers stay valid.
+- llama.cpp 33745 is in our base. MTP is slower than no draft (see `logs/spec-s*.log`): a round of two tokens takes 60.5 ms against 32.8 ms for one, so it needs 84% accepted drafts, code has 77%.
