@@ -21,10 +21,9 @@ Quality at 120K: 24 of 24 hidden facts found, and the token probabilities are as
 ## Hardware
 
 - GPU: Radeon RX Vega 56, 8 GB, 165 W limit, PCIe 3.0 x16, Mesa 26.3 (RADV)
-- CPU: Threadripper 2990WX, 16 threads used
-- RAM: 256 GB DDR4-2400, about 100 GB needed
-- Linux 7.3 (Gentoo). A second card drives the monitors, the model needs almost all of the VRAM
-
+- CPU: Threadripper 2990WX
+- RAM: 256 GB DDR4-2400
+- Linux 7.3 (Gentoo). 
 ## Config
 
 - Model: `NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL`, with its MTP head in Q8_0 for drafts of one token
