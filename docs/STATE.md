@@ -18,7 +18,8 @@ Fourth run, 1 January 2027: an agent session takes 11.6% less time, see the end 
   residual ops, faster sparse attention
 - Prompts: compute buffer is no longer reallocated (that was the slow first prompt), experts streamed on a second queue, attention in chunks
 - Context reuse: append, edit, restart work (`bench/reuse.py`). `LLAMA_CHECKPOINT_EVERY` for edits within a long message
-- MTP works (head in `models-local/mtp-*.gguf`), but is slower than no draft. N-gram drafts are in `serve.sh`
+- MTP (head in `models-local/mtp-*.gguf`) is the default of `serve.sh` since 2 January 2027. `--ngram` is the setup before it. VRAM is almost full with MTP (8150 of 8176 MiB):
+  test each change of a buffer up to 131072 tokens
 - Stock against this branch, quality at 128K, refill of the cache after a prompt (no gain)
 
 ## Open

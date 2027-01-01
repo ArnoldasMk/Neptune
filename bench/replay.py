@@ -2,7 +2,7 @@
 """usage: bench/gpurun.sh 1500 TAG python3 bench/replay.py TAG CAP TREE [K=V ...] [-- server args]
 
 Replays a recorded session of a coding agent (bench/data/agent-steps.json, 20 requests of pi without extensions) with bench/serve.sh and the build in TREE.
-The context only grows, so each build does the same work. Each request appends as many tokens as the server read in the recording (the same text), then writes at most CAP tokens. Greedy, with the n-gram drafts of serve.sh.
+The context only grows, so each build does the same work. Each request appends as many tokens as the server read in the recording (the same text), then writes at most CAP tokens. Greedy, with the drafts of serve.sh.
 Time in pauses of gpurun.sh is taken out."""
 import json,os,re,signal,subprocess,sys,time,urllib.request
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); tag,cap,tree=sys.argv[1],int(sys.argv[2]),sys.argv[3]; rest=sys.argv[4:]; i=rest.index('--') if '--' in rest else len(rest)
