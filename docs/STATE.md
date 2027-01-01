@@ -5,11 +5,11 @@ Everything is merged into `neptune` (main folder) and tagged `neptune-128k-v1`. 
 `wt/bin-serve` the frozen build that `bench/serve.sh` and the benchmarks use. The user ended the optimising: about 28 tok/s is accepted.
 
 Third run, 31 December: prompts 250 -> 429, generation 29 -> 33 tok/s at 120K, see the end of `docs/decisions.md`. Merged into `neptune`, not pushed.
-`neptune.service` (systemd user unit, copy in `bench/service/`) runs `bench/serve.sh` on port 8080 from boot. It runs the frozen build `wt/bin-serve`, the one before is `wt/bin-serve-old`.
+`neptune.service` (systemd user unit, copy in `bench/service/`) runs `bench/serve.sh` on port 8080 from boot. It runs the frozen build `wt/bin-serve`.
 Stop it before any benchmark: `systemctl --user stop neptune`. `polystrata-qwen4.service` no longer starts at boot, the two units stop each other.
 
-Fourth run, 1 January 2027: branches `phase7-sparse-down` (`wt/p7`) and `phase7-short-prompts` (`wt/p8`, contains the first, frozen build `wt/bin-p8c`). An agent session takes 11.6% less time,
-see the end of `docs/decisions.md`. Not merged, `neptune.service` still runs `wt/bin-serve`. To try it: `NEPTUNE_TREE=../bin-p8c wt/p8/bench/serve.sh`. Compare builds with `bench/replay.py`.
+Fourth run, 1 January 2027: an agent session takes 11.6% less time, see the end of `docs/decisions.md`. Branches `phase7-sparse-down` and `phase7-short-prompts` are merged into `neptune`, not pushed.
+`wt/bin-serve` is this build. The one before is `wt/bin-serve-20261231`, to go back: `mv wt/bin-serve wt/bin-serve-new; mv wt/bin-serve-20261231 wt/bin-serve`, then restart the service. Compare builds with `bench/replay.py`.
 
 ## Done
 
