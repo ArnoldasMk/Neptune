@@ -1,7 +1,7 @@
 // Neptune: test of the rollback of the recurrent state, as speculative decoding uses it, on the real model.
 // Reads a prompt, then the rest of the text in random batches of 1 or 2 tokens. After 2 tokens it takes the last one back at random and reads it again.
 // Writes the logits after each token that stays. Runs with the same seed can be compared token by token, a run with "0" only has batches of one token.
-// usage: rollback <out> <prompt tokens> <n tokens> <pairs: 0|1> <text file> -- <llama-server arguments>
+// usage: rollback <out> <prompt tokens> <n tokens> <pairs: 0|1, 2: nothing else> <text file> -- <llama-server arguments>
 //        rollback cmp <a> <b>
 #include "common.h"
 #include "arg.h"
@@ -45,7 +45,7 @@ static int compare(const char * fa, const char * fb) {
 
 int main(int argc, char ** argv) {
     if (argc == 4 && !strcmp(argv[1], "cmp")) { return compare(argv[2], argv[3]); }
-    const int n_prompt = atoi(argv[2]), n = atoi(argv[3]); const bool pairs = atoi(argv[4]) != 0;
+    const int n_prompt = atoi(argv[2]), n = atoi(argv[3]); const bool pairs = atoi(argv[4]) != 0, only = atoi(argv[4]) == 2;
     std::ifstream in(argv[5]); std::stringstream ss; ss << in.rdbuf();
     std::vector<char *> args = { argv[0] };
     for (int i = 7; i < argc; ++i) { args.push_back(argv[i]); }
@@ -69,13 +69,16 @@ int main(int argc, char ** argv) {
         if (llama_decode(ctx, batch) != 0) { fprintf(stderr, "decode failed at %d\n", pos); exit(1); }
     };
     auto save = [&](int i, int32_t at) { fwrite(&at, 4, 1, f); fwrite(llama_get_logits_ith(ctx, i), 4, n_vocab, f); };
+    const int64_t t_prompt = ggml_time_us();
     for (int pos = 0; pos < n_prompt; pos += params.n_batch) { run(pos, std::min(params.n_batch, n_prompt - pos)); }
+    llama_synchronize(ctx);
+    printf("prompt: %.0f tokens/s\n", n_prompt*1e6/(ggml_time_us() - t_prompt));
     std::mt19937 rng(7);
     int n_two = 0, n_back = 0; int64_t us = 0; int n_runs = 0;
     for (int pos = n_prompt, end = n_prompt + n; pos < end;) {
-        const int cnt = pairs && pos + 1 < end && rng() % 4 != 0 ? 2 : 1;
+        const int cnt = pairs && pos + 1 < end && (only || rng() % 4 != 0) ? 2 : 1;
         // a wrong second token that is taken back
-        const bool back = cnt == 2 && rng() % 3 == 0;
+        const bool back = !only && cnt == 2 && rng() % 3 == 0;
         const llama_token keep = t[pos + cnt - 1];
         if (back) { t[pos + 1] = (llama_token) (1000 + rng() % 5000); }
         const int64_t t0 = ggml_time_us();
@@ -91,7 +94,7 @@ int main(int argc, char ** argv) {
         }
         n_two += cnt == 2;
         // now and then a longer batch, which starts from a memory with pending tokens
-        if (pos/100 != (pos - 2)/100 && pos + 12 < end) { run(pos, 12); save(11, pos + 11); pos += 12; }
+        if (!only && pos/100 != (pos - 2)/100 && pos + 12 < end) { run(pos, 12); save(11, pos + 11); pos += 12; }
     }
     fclose(f);
     printf("%d batches of two tokens, %d rolled back, mean %.2f ms per batch\n", n_two, n_back, us/1000.0/std::max(1, n_runs));
