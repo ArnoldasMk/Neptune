@@ -59,12 +59,13 @@ void cache_move(const int s, const int c) {
     LIST(s) = c;
 }
 
-void cache_use(const int il, const int key) {
+float cache_use(const int il, const int key) {
     const int64_t now = clock_.v[il];
     const int64_t d   = now - last_use.v[key];
     precise const float r = fma(crf.v[key], d < int64_t(n_decay) ? decay.v[int(d)] : 0.0f, 1.0f);
     crf.v[key]      = r;
     last_use.v[key] = now;
+    return r;
 }
 
 int cache_class_of(const int key) {

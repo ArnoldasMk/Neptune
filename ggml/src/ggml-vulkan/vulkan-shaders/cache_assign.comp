@@ -42,6 +42,9 @@ shared int s_pos  [MAX_IDS];    // index in ids of the first use
 shared int s_copy [MAX_IDS];    // 1 if the expert got a slot in this lookup
 shared int s_miss [MAX_IDS];    // misses, as indices in s_uniq
 shared int s_ids  [MAX_IDS];
+shared int s_map  [MAX_IDS];    // slot of each id before the lookup
+shared int s_tok  [MAX_IDS];    // tokens of each expert in s_uniq, one bit each, with a share
+shared float s_crf[MAX_IDS];    // CRF of the misses, by the index in s_uniq
 shared int s_n_uniq;
 shared int s_n_miss;
 shared int s_n_host; // the misses left to the host are the first ones of s_miss
@@ -79,20 +82,30 @@ void main() {
     barrier();
 
     for (int i = tid; i < n_ids; i += BLOCK_SIZE) {
-        s_ids[i] = ids.v[i];
+        const int e = ids.v[i];
+        s_ids[i] = e;
+        s_map[i] = map.v[map_off + e];
     }
     barrier();
 
     if (tid == 0) {
         int n = 0;
-        for (int i = 0; i < n_ids; ++i) {
-            const int e = s_ids[i];
-            if (s_first[e] == 0) {
-                s_uniq[n] = e;
-                s_pos[n]  = i;
-                s_copy[n] = 0;
-                s_slot[e] = map.v[map_off + e];
-                s_first[e] = ++n;
+        const int n_used = n_ids/p.n_tokens;
+        for (int t = 0, i = 0; i < n_ids; ++t) {
+            const int bit = p.carry != 0ul ? 1 << t : 0;
+            for (int j = 0; j < n_used; ++j, ++i) {
+                const int e = s_ids[i];
+                const int k = s_first[e] - 1;
+                if (k < 0) {
+                    s_uniq[n] = e;
+                    s_pos[n]  = i;
+                    s_copy[n] = 0;
+                    s_tok[n]  = bit;
+                    s_slot[e] = s_map[i];
+                    s_first[e] = ++n;
+                } else {
+                    s_tok[k] |= bit;
+                }
             }
         }
         s_n_uniq = n;
@@ -103,7 +116,7 @@ void main() {
     // the CRF of the misses, the hits are left to cache_book
     for (int k = tid; k < n_uniq; k += BLOCK_SIZE) {
         if (s_slot[s_uniq[k]] < 0) {
-            cache_use(il, map_off + s_uniq[k]);
+            s_crf[k] = cache_use(il, map_off + s_uniq[k]);
         }
     }
     memoryBarrier();
@@ -137,12 +150,12 @@ void main() {
             for (int i = 1; i < n; ++i) {
                 const int   k = s_miss[i];
                 const int   e = s_uniq[k];
-                const float c = crf.v[map_off + e];
+                const float c = s_crf[k];
                 int j = i;
                 for (; j > 0; --j) {
-                    const int   e_j = s_uniq[s_miss[j - 1]];
-                    const float c_j = crf.v[map_off + e_j];
-                    if (!(c_j > c || (c_j == c && e_j > e))) {
+                    const int   k_j = s_miss[j - 1];
+                    const float c_j = s_crf[k_j];
+                    if (!(c_j > c || (c_j == c && s_uniq[k_j] > e))) {
                         break;
                     }
                     s_miss[j] = s_miss[j - 1];
@@ -150,22 +163,21 @@ void main() {
                 s_miss[j] = k;
             }
             // each gets one of the n_zero slots after the cached ones that its tokens do not use yet, a miss that gets none is copied
-            const int n_used = n_ids/p.n_tokens;
             uint64_t token_zero[MAX_SHARE_TOKENS];
             for (int t = 0; t < MAX_SHARE_TOKENS; ++t) {
                 token_zero[t] = 0ul;
             }
             for (int i = 0; i < n_keep; ) {
-                const int e = s_uniq[s_miss[i]];
+                const int e    = s_uniq[s_miss[i]];
+                const int toks = s_tok [s_miss[i]];
                 uint64_t used = 0ul;
-                for (int k = 0; k < n_ids; ++k) {
-                    if (s_ids[k] == e) {
-                        used |= token_zero[k/n_used];
+                for (int t = 0; t < p.n_tokens; ++t) {
+                    if (((toks >> t) & 1) != 0) {
+                        used |= token_zero[t];
                     }
                 }
-                int z = 0;
-                for (; z < 64 && ((used >> z) & 1ul) != 0ul; ++z) {
-                }
+                const uvec2 free = ~unpack32(used);
+                const int z = free.x != 0u ? findLSB(free.x) : free.y != 0u ? 32 + findLSB(free.y) : 64;
                 if (z >= p.n_zero) {
                     n_keep--;
                     const int t = s_miss[i];
@@ -173,9 +185,9 @@ void main() {
                     s_miss[n_keep] = t;
                     continue;
                 }
-                for (int k = 0; k < n_ids; ++k) {
-                    if (s_ids[k] == e) {
-                        token_zero[k/n_used] |= 1ul << z;
+                for (int t = 0; t < p.n_tokens; ++t) {
+                    if (((toks >> t) & 1) != 0) {
+                        token_zero[t] |= 1ul << z;
                     }
                 }
                 s_slot[e] = n_slots + z;
