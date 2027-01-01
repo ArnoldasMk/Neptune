@@ -7311,7 +7311,9 @@ void ggml_vk_init(ggml_backend_vk_context * ctx, size_t idx) {
     ctx->semaphore_idx = 0;
     ctx->event_idx = 0;
 
-    ctx->prealloc_size_x = 0;
+    // GGML_VK_SCRATCH_MIB=N: first size of this buffer. If it grows while the device memory is almost full, the driver can put it in system memory
+    const char * scratch_mib = getenv("GGML_VK_SCRATCH_MIB");
+    ctx->prealloc_size_x = scratch_mib != nullptr ? (size_t) std::max(0, atoi(scratch_mib)) << 20 : 0;
     ctx->prealloc_size_y = 0;
     ctx->prealloc_size_split_k = 0;
     // Fixed size of 1KB, for deterministic behavior
@@ -16519,33 +16521,49 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
         ctx->compute_ctx = subctx;
     }
 
-    if (ctx->prealloc_x == nullptr || (ctx->prealloc_size_x > 0 && ctx->prealloc_x->size < ctx->prealloc_size_x)) {
-        VK_LOG_MEMORY("ggml_vk_preallocate_buffers(x_size: " << ctx->prealloc_size_x << ")");
-        // Resize buffer
-        if (ctx->prealloc_x != nullptr) {
-            ggml_vk_destroy_buffer(ctx->prealloc_x);
+    auto resize = [&](vk_buffer ggml_backend_vk_context::* buf, size_t ggml_backend_vk_context::* size) {
+        if (ctx->*buf != nullptr && (ctx->*size == 0 || (ctx->*buf)->size >= ctx->*size)) {
+            return false;
         }
-        ctx->prealloc_x = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_x);
-    }
-    if (ctx->prealloc_y == nullptr || (ctx->prealloc_size_y > 0 && ctx->prealloc_y->size < ctx->prealloc_size_y)) {
-        VK_LOG_MEMORY("ggml_vk_preallocate_buffers(y_size: " << ctx->prealloc_size_y << ")");
-        // Resize buffer
-        if (ctx->prealloc_y != nullptr) {
-            ggml_vk_destroy_buffer(ctx->prealloc_y);
+        if (ctx->scratch_group == nullptr) {
+            if (ctx->*buf != nullptr) {
+                ggml_vk_destroy_buffer(ctx->*buf);
+            }
+            ctx->*buf = ggml_vk_create_buffer_device(ctx->device, ctx->*size);
+            return true;
         }
-        ctx->prealloc_y = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_y);
+        vk_buffer next;
+        for (auto * other : *ctx->scratch_group) {
+            if (other->*buf != nullptr && (other->*buf)->size >= ctx->*size) {
+                next = other->*buf;
+            }
+        }
+        if (next == nullptr) {
+            // the old buffer is freed only when no context has it
+            for (auto * other : *ctx->scratch_group) {
+                if (other != ctx) {
+                    ggml_vk_synchronize(other);
+                }
+                if (other->*buf != nullptr) {
+                    ggml_vk_destroy_buffer(other->*buf);
+                }
+            }
+            next = ggml_vk_create_buffer_device(ctx->device, ctx->*size);
+        }
+        for (auto * other : *ctx->scratch_group) {
+            other->*buf  = next;
+            other->*size = next->size;
+        }
+        return true;
+    };
+
+    resize(&ggml_backend_vk_context::prealloc_x, &ggml_backend_vk_context::prealloc_size_x);
+    if (resize(&ggml_backend_vk_context::prealloc_y, &ggml_backend_vk_context::prealloc_size_y)) {
         ctx->prealloc_y_last_pipeline_used = nullptr;
         ctx->prealloc_y_last_tensor_used = nullptr;
         ctx->prealloc_y_last_k_padded = false;
     }
-    if (ctx->prealloc_split_k == nullptr || (ctx->prealloc_size_split_k > 0 && ctx->prealloc_split_k->size < ctx->prealloc_size_split_k)) {
-        VK_LOG_MEMORY("ggml_vk_preallocate_buffers(split_k_size: " << ctx->prealloc_size_split_k << ")");
-        // Resize buffer
-        if (ctx->prealloc_split_k != nullptr) {
-            ggml_vk_destroy_buffer(ctx->prealloc_split_k);
-        }
-        ctx->prealloc_split_k = ggml_vk_create_buffer_device(ctx->device, ctx->prealloc_size_split_k);
-    }
+    resize(&ggml_backend_vk_context::prealloc_split_k, &ggml_backend_vk_context::prealloc_size_split_k);
     if (ctx->prealloc_add_rms_partials == nullptr || (ctx->prealloc_size_add_rms_partials > 0 && ctx->prealloc_add_rms_partials->size < ctx->prealloc_size_add_rms_partials)) {
         VK_LOG_MEMORY("ggml_vk_preallocate_buffers(add_partials_size: " << ctx->prealloc_add_rms_partials << ")");
         // Resize buffer
@@ -17366,6 +17384,11 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
 
     ggml_vk_graph_cleanup(ctx);
 
+    if (ctx->scratch_group != nullptr) {
+        auto & group = *ctx->scratch_group;
+        group.erase(std::remove(group.begin(), group.end(), ctx), group.end());
+        ctx->scratch_group.reset();
+    }
     ggml_vk_destroy_buffer(ctx->prealloc_x);
     ggml_vk_destroy_buffer(ctx->prealloc_y);
     ggml_vk_destroy_buffer(ctx->prealloc_split_k);
@@ -21428,8 +21451,25 @@ static ggml_backend_feature * ggml_backend_vk_get_features(ggml_backend_reg_t re
     return features + 1;
 }
 
+// the two backends must never compute at the same time, as those of two schedulers with the same compute buffers
+static void ggml_backend_vk_share_scratch(ggml_backend_t backend, ggml_backend_t parent) {
+    auto * ctx   = (ggml_backend_vk_context *) backend->context;
+    auto * other = (ggml_backend_vk_context *) parent->context;
+    if (ctx == other || ctx->device != other->device || ctx->scratch_group != nullptr) {
+        return;
+    }
+    if (other->scratch_group == nullptr) {
+        other->scratch_group = std::make_shared<std::vector<ggml_backend_vk_context *>>(1, other);
+    }
+    ctx->scratch_group = other->scratch_group;
+    ctx->scratch_group->push_back(ctx);
+}
+
 static void * ggml_backend_vk_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
     UNUSED(reg);
+    if (strcmp(name, "ggml_backend_share_scratch") == 0) {
+        return (void *) ggml_backend_vk_share_scratch;
+    }
     if (strcmp(name, "ggml_backend_inline_host_input_size") == 0) {
         return (void *) ggml_backend_vk_inline_host_input_size;
     }
