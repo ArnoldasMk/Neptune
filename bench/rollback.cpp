@@ -83,7 +83,7 @@ int main(int argc, char ** argv) {
         if (back) { t[pos + 1] = (llama_token) (1000 + rng() % 5000); }
         const int64_t t0 = ggml_time_us();
         run(pos, cnt); save(0, pos);
-        if (pos > n_prompt + 16) { us += ggml_time_us() - t0; n_runs++; }
+        if (pos > n_prompt + n/2) { us += ggml_time_us() - t0; n_runs++; }
         if (back) {
             t[pos + 1] = keep; n_back++;
             if (!llama_memory_seq_rm(llama_get_memory(ctx), 0, pos + 1, -1)) { fprintf(stderr, "cannot roll back at %d\n", pos); return 1; }

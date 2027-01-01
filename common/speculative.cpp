@@ -2223,13 +2223,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         const bool defer = can_defer(batch_in);
         if (defer) {
             deferred.h = pending_h[0];
-            deferred.h.resize((size_t) n_tokens*n_embd);
-            if (n_tokens > 1) {
-                if (dev_rows) {
-                    llama_get_embeddings_nextn_rows(ctx_tgt, 0, n_tokens - 1, deferred.h.data() + n_embd);
-                } else {
-                    std::memcpy(deferred.h.data() + n_embd, llama_get_embeddings_nextn(ctx_tgt), (n_tokens - 1)*row_bytes);
-                }
+            // the last row is the next pending one: all rows with one read from the device
+            deferred.h.resize((size_t) (n_tokens + (dev_rows ? 1 : 0))*n_embd);
+            if (dev_rows) {
+                llama_get_embeddings_nextn_rows(ctx_tgt, 0, n_tokens, deferred.h.data() + n_embd);
+            } else if (n_tokens > 1) {
+                std::memcpy(deferred.h.data() + n_embd, llama_get_embeddings_nextn(ctx_tgt), (n_tokens - 1)*row_bytes);
             }
             for (const auto & t : batch_in.tokens) {
                 deferred.ids.push_back(t.id);
@@ -2335,7 +2334,11 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
             if (dev_rows) {
                 // the rows stay on the device until the next target decode, only the pending row comes to the host
                 verify_row0[seq_id] = h_offset;
-                llama_get_embeddings_nextn_rows(ctx_tgt, h_offset + h_rows - 1, 1, pending_h[seq_id].data());
+                if (defer && h_offset + h_rows == n_tokens) {
+                    std::memcpy(pending_h[seq_id].data(), deferred.h.data() + (size_t) n_tokens*n_embd, row_bytes);
+                } else {
+                    llama_get_embeddings_nextn_rows(ctx_tgt, h_offset + h_rows - 1, 1, pending_h[seq_id].data());
+                }
                 continue;
             }
 
@@ -2546,7 +2549,12 @@ struct common_speculative_impl_draft_mtp : public common_speculative_impl {
         if (dev_rows) {
             // process() already fetched the last row
             if (i_h != n_rows - 1) {
-                llama_get_embeddings_nextn_rows(params.ctx_tgt, verify_row0[seq_id] + i_h, 1, pending_h[seq_id].data());
+                const size_t i_row = (size_t) verify_row0[seq_id] + i_h;
+                if (!deferred.ids.empty() && deferred.h.size() >= (i_row + 2)*n_embd) {
+                    std::memcpy(pending_h[seq_id].data(), deferred.h.data() + (i_row + 1)*n_embd, (size_t) n_embd*sizeof(float));
+                } else {
+                    llama_get_embeddings_nextn_rows(params.ctx_tgt, verify_row0[seq_id] + i_h, 1, pending_h[seq_id].data());
+                }
             }
             return;
         }
