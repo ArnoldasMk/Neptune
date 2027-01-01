@@ -1,7 +1,6 @@
 # Neptune
 
-A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) tuned for one PC: it runs Mistral 5 Nano (95B MoE, 53 GB) with 128K context on an 8 GB Vega 56.
-The experts stay in RAM. The CPU and the GPU compute them together, and the GPU keeps the ones used most in a cache.
+A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) tuned for gfx900(vega 56/64): it runs Mistral 5 Nano (95B MoE, 53 GB) with 128K context on an 8 GB Vega 56.
 
 ## Results
 
