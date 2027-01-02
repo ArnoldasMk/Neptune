@@ -4,7 +4,6 @@ A fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) tuned for gfx900(ve
 
 ## Results
 
-Tokens per second, one chat at a time:
 
 | | Reading (pp) | Writing (tg) |
 |---|---|---|
@@ -12,10 +11,6 @@ Tokens per second, one chat at a time:
 | At 110K to 131K context | 426 to 464 | 34 |
 | A 112K document from the start | 492 | - |
 | Stock llama.cpp at 120K, its best settings | 112 | 9.4 |
-
-The agent session has many short messages, which read slower per token. Long messages (2,900 to 12,000 tokens) were used at 110K and above.
-Stock was measured on 30 December 2026 with a similar test, the others on 2 January 2027: two rounds of the agent session, one run of the rest.
-Quality at 120K: 24 of 24 hidden facts found, and the token probabilities are as close to the reference (f16 KV cache) as those of stock llama.cpp.
 
 ## Hardware
 
